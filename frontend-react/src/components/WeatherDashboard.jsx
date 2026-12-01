@@ -43,6 +43,84 @@ const WEATHER_PORTS = [
   { id: 'porbandar', name: 'Porbandar Marine Port', state: 'Gujarat', lat: 21.6417, lon: 69.6293 },
 ];
 
+function MiniWaveSparkline({ timeline }) {
+  const vals = (timeline || []).map((h) => Number(h.wave_height_m)).filter((v) => Number.isFinite(v));
+  if (vals.length < 2) return null;
+  const minV = Math.min(...vals) - 0.1;
+  const maxV = Math.max(...vals, minV + 0.3);
+  const W = 130;
+  const H = 28;
+  const pts = vals.map((v, i) => `${((i / (vals.length - 1)) * W).toFixed(1)},${(H - ((v - minV) / (maxV - minV)) * (H - 4) - 2).toFixed(1)}`).join(' ');
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: '28px', marginTop: '6px' }}>
+      <polyline fill="none" stroke="#0284c7" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" points={pts} />
+    </svg>
+  );
+}
+
+function WindCompassDial({ deg }) {
+  const angle = Number.isFinite(Number(deg)) ? Number(deg) : 0;
+  return (
+    <svg viewBox="0 0 48 48" style={{ width: '44px', height: '44px', flexShrink: 0 }}>
+      <circle cx="24" cy="24" r="20" fill="#f8fafc" stroke="#cbd5e1" strokeWidth="1.4" />
+      <text x="24" y="10" textAnchor="middle" fill="#64748b" fontSize="6.5" fontWeight="700">N</text>
+      <text x="40" y="26" textAnchor="middle" fill="#94a3b8" fontSize="6">E</text>
+      <text x="24" y="42" textAnchor="middle" fill="#94a3b8" fontSize="6">S</text>
+      <text x="8" y="26" textAnchor="middle" fill="#94a3b8" fontSize="6">W</text>
+      <g transform={`rotate(${angle} 24 24)`}>
+        <polygon points="24,11 27,24 24,21 21,24" fill="#0284c7" />
+        <line x1="24" y1="21" x2="24" y2="34" stroke="#94a3b8" strokeWidth="1.5" strokeLinecap="round" />
+      </g>
+    </svg>
+  );
+}
+
+function HourlyForecastSvgChart({ timeline }) {
+  if (!timeline || timeline.length < 2) return null;
+  const W = 720;
+  const H = 165;
+  const padL = 42;
+  const padR = 42;
+  const padT = 16;
+  const padB = 28;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const waves = timeline.map((h) => Number(h.wave_height_m) || 0);
+  const winds = timeline.map((h) => Number(h.wind_speed_kts) || 0);
+  const maxWave = Math.max(2.0, Math.ceil(Math.max(...waves) * 1.2 * 10) / 10);
+  const maxWind = Math.max(15, Math.ceil(Math.max(...winds) * 1.25));
+  const xAt = (i) => padL + (i / (timeline.length - 1)) * plotW;
+  const yW = (v) => padT + plotH - (v / maxWave) * plotH;
+  const yV = (v) => padT + plotH - (v / maxWind) * plotH;
+  const wPts = waves.map((v, i) => `${xAt(i).toFixed(1)},${yW(v).toFixed(1)}`).join(' ');
+  const vPts = winds.map((v, i) => `${xAt(i).toFixed(1)},${yV(v).toFixed(1)}`).join(' ');
+
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: 'auto', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px', marginBottom: '12px' }}>
+      {[0, 0.5, 1].map((t, idx) => {
+        const y = padT + t * plotH;
+        return (
+          <g key={idx}>
+            <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="#e2e8f0" strokeDasharray="3 3" />
+            <text x={padL - 5} y={y + 3} textAnchor="end" fill="#0284c7" fontSize="9.5" fontWeight="600">{((1 - t) * maxWave).toFixed(1)}m</text>
+            <text x={W - padR + 5} y={y + 3} textAnchor="start" fill="#0d9488" fontSize="9.5" fontWeight="600">{Math.round((1 - t) * maxWind)}kt</text>
+          </g>
+        );
+      })}
+      <polyline fill="none" stroke="#0284c7" strokeWidth="2.4" strokeLinejoin="round" points={wPts} />
+      <polyline fill="none" stroke="#0d9488" strokeWidth="2" strokeDasharray="4 3" points={vPts} />
+      {timeline.map((h, i) => (
+        <g key={i}>
+          <circle cx={xAt(i)} cy={yW(waves[i])} r="3" fill="#0284c7" stroke="#ffffff" strokeWidth="1" />
+          {i % 2 === 0 && (
+            <text x={xAt(i)} y={H - 8} textAnchor="middle" fill="#64748b" fontSize="9">{(h.hour_display || `+${i}h`).replace(' (Now)', '')}</text>
+          )}
+        </g>
+      ))}
+    </svg>
+  );
+}
+
 export default function WeatherDashboard() {
   const { t } = useLanguage();
   const [selectedPort, setSelectedPort] = useState('kochi');
@@ -84,9 +162,13 @@ export default function WeatherDashboard() {
     }
 
     fetch(url)
-      .then((res) => res.json())
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
       .then((data) => {
         setIsLoading(false);
+        setWeatherError(null);
         if (data && data.current) {
           setWeatherData(data);
           if (data.next_12_hours && Array.isArray(data.next_12_hours)) {
@@ -107,6 +189,7 @@ export default function WeatherDashboard() {
       })
       .catch((err) => {
         setIsLoading(false);
+        setWeatherError('Live marine weather service unreachable.');
         console.error('Weather fetch failed:', err);
       });
   }, [activeCoords, getFormattedNow]);
@@ -270,20 +353,11 @@ export default function WeatherDashboard() {
     }
   };
 
-  const curr = weatherData?.current || {
-    wind_speed_knots: 14.8,
-    wind_gusts_knots: 20.4,
-    wind_direction_deg: 240,
-    wave_height_meters: 1.25,
-    swell_wave_height_meters: 1.05,
-    wave_period_seconds: 7.4,
-    sst_celsius: 28.6,
-    surface_pressure_hpa: 1011.8,
-    weather_condition: 'Fair / Partly Cloudy',
-  };
+  const [weatherError, setWeatherError] = useState(null);
 
+  const curr = weatherData?.current || {};
   const tides = weatherData?.tides;
-  const safeWindow = weatherData?.safe_window_summary || '🟢 Stable Oceanic Window: Next 12 hours favourable for coastal and offshore fishing. Waves under 1.5m and moderate breeze.';
+  const safeWindow = weatherData?.safe_window_summary || (weatherError ? '⚠️ Unable to load live marine forecast.' : '⏳ Syncing real-time 12-hour ocean safety window...');
   const portSig = weatherData?.port_danger_signal;
   const cycloneAlert = weatherData?.cyclone_alert;
   const kallakkadalAlert = weatherData?.kallakkadal_surge;
@@ -320,7 +394,7 @@ export default function WeatherDashboard() {
   const bft = getBeaufortForce(curr.wind_speed_knots || 15);
 
   return (
-    <div className="weather-dashboard-panel" style={{ padding: '20px', maxWidth: '1600px', margin: '0 auto' }}>
+    <div className="weather-dashboard-panel" style={{ padding: '22px 24px', maxWidth: '1480px', margin: '0 auto', color: '#0f172a' }}>
       {/* Top Banner Header */}
       <div
         className="panel-header"
@@ -331,30 +405,30 @@ export default function WeatherDashboard() {
           flexWrap: 'wrap',
           gap: '12px',
           paddingBottom: '16px',
-          borderBottom: '1px solid #1e293b',
+          borderBottom: '1px solid #e2e8f0',
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
           <div
             style={{
-              width: '42px',
-              height: '42px',
+              width: '40px',
+              height: '40px',
               borderRadius: '10px',
-              background: 'linear-gradient(135deg, rgba(2, 132, 199, 0.25) 0%, rgba(14, 165, 233, 0.1) 100%)',
-              border: '1px solid rgba(56, 189, 248, 0.35)',
+              background: '#eff6ff',
+              border: '1px solid #bfdbfe',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
             }}
           >
-            <CloudSun size={24} style={{ color: '#38bdf8' }} />
+            <CloudSun size={22} style={{ color: '#0284c7' }} />
           </div>
           <div>
-            <h2 style={{ margin: 0, fontSize: '18px', fontWeight: '800', color: '#f8fafc', letterSpacing: '-0.3px' }}>
+            <h2 style={{ margin: 0, fontSize: '18px', fontWeight: '700', color: '#0f172a', letterSpacing: '-0.2px' }}>
               {t('weatherTitle', 'Marine Meteorological & Disaster Observatory')}
             </h2>
-            <span style={{ fontSize: '12px', color: '#94a3b8' }}>
-              Real-Time Open-Meteo Waves, IMD Cyclone Tracking & High-Resolution Satellite Assimilation
+            <span style={{ fontSize: '12.5px', color: '#64748b' }}>
+              Real-Time Open-Meteo Waves, IMD Cyclone Tracking &amp; Satellite SST Assimilation
             </span>
           </div>
         </div>
@@ -366,13 +440,13 @@ export default function WeatherDashboard() {
               display: 'flex',
               alignItems: 'center',
               gap: '6px',
-              background: 'rgba(16, 185, 129, 0.12)',
-              border: '1px solid rgba(16, 185, 129, 0.3)',
-              borderRadius: '20px',
-              padding: '4px 10px',
-              fontSize: '11px',
+              background: '#ecfdf5',
+              border: '1px solid #a7f3d0',
+              borderRadius: '999px',
+              padding: '4px 12px',
+              fontSize: '11.5px',
               fontWeight: '700',
-              color: '#34d399',
+              color: '#047857',
             }}
           >
             <span
@@ -381,10 +455,9 @@ export default function WeatherDashboard() {
                 height: '6px',
                 borderRadius: '50%',
                 background: '#10b981',
-                boxShadow: '0 0 8px #10b981',
               }}
             />
-            LIVE ASSIMILATION ACTIVE
+            <span>Live Telemetry Active</span>
           </div>
 
           <div
@@ -392,16 +465,16 @@ export default function WeatherDashboard() {
               display: 'flex',
               alignItems: 'center',
               gap: '6px',
-              background: '#0f172a',
-              border: '1px solid #334155',
-              borderRadius: '6px',
-              padding: '4px 10px',
+              background: '#ffffff',
+              border: '1px solid #e2e8f0',
+              borderRadius: '8px',
+              padding: '5px 10px',
               fontSize: '11.5px',
-              color: '#cbd5e1',
+              color: '#475569',
             }}
           >
-            <Clock size={13} style={{ color: '#38bdf8' }} />
-            <span>Clock: <strong style={{ color: '#f8fafc' }}>{lastRefreshedAt || getFormattedNow()}</strong></span>
+            <Clock size={13} style={{ color: '#0284c7' }} />
+            <span>Updated: <strong style={{ color: '#0f172a' }}>{lastRefreshedAt || getFormattedNow()}</strong></span>
           </div>
 
           <button
@@ -414,14 +487,13 @@ export default function WeatherDashboard() {
               alignItems: 'center',
               gap: '6px',
               padding: '6px 12px',
-              background: '#1e293b',
-              color: '#38bdf8',
-              border: '1px solid #334155',
-              borderRadius: '6px',
+              background: '#ffffff',
+              color: '#0284c7',
+              border: '1px solid #cbd5e1',
+              borderRadius: '8px',
               cursor: 'pointer',
               fontSize: '12px',
               fontWeight: '600',
-              transition: 'all 0.15s ease',
             }}
           >
             <RefreshCw size={13} className={isLoading ? 'spin-anim' : ''} />
@@ -437,18 +509,18 @@ export default function WeatherDashboard() {
           alignItems: 'center',
           justifyContent: 'space-between',
           gap: '12px',
-          margin: '14px 0 16px 0',
+          margin: '16px 0',
           padding: '10px 14px',
-          background: 'rgba(15, 23, 42, 0.85)',
-          border: '1px solid #1e293b',
-          borderRadius: '10px',
+          background: '#ffffff',
+          border: '1px solid #e2e8f0',
+          borderRadius: '12px',
           flexWrap: 'wrap',
-          boxShadow: '0 4px 14px rgba(0, 0, 0, 0.2)',
+          boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1, minWidth: '300px' }}>
           <Anchor size={18} style={{ color: '#0284c7', flexShrink: 0 }} />
-          <span style={{ fontSize: '12px', fontWeight: '700', color: '#94a3b8', textTransform: 'uppercase' }}>
+          <span style={{ fontSize: '11.5px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase' }}>
             Station:
           </span>
           <select
@@ -461,10 +533,10 @@ export default function WeatherDashboard() {
               padding: '7px 12px',
               fontSize: '13px',
               fontWeight: '600',
-              background: '#090d16',
-              color: '#f1f5f9',
-              border: '1px solid #334155',
-              borderRadius: '6px',
+              background: '#f8fafc',
+              color: '#0f172a',
+              border: '1px solid #cbd5e1',
+              borderRadius: '8px',
               cursor: 'pointer',
             }}
           >
@@ -474,9 +546,9 @@ export default function WeatherDashboard() {
               </option>
             ))}
             {selectedPort === 'custom' && (
-              <option value="custom">🗺️ Selected Map Sea Coordinate</option>
+              <option value="custom">Selected Map Sea Coordinate</option>
             )}
-            {isUsingGps && <option value="gps">📍 Live GPS Detected Location</option>}
+            {isUsingGps && <option value="gps">Live GPS Detected Location</option>}
           </select>
 
           <button
@@ -489,24 +561,19 @@ export default function WeatherDashboard() {
               gap: '6px',
               padding: '7px 14px',
               fontSize: '12px',
-              fontWeight: '700',
-              background: isUsingGps
-                ? 'linear-gradient(135deg, #059669 0%, #047857 100%)'
-                : 'linear-gradient(135deg, #1e293b 0%, #0f172a 100%)',
+              fontWeight: '600',
+              background: isUsingGps ? '#059669' : '#0f172a',
               color: '#ffffff',
-              border: isUsingGps ? '1px solid #10b981' : '1px solid #334155',
-              borderRadius: '6px',
+              border: 'none',
+              borderRadius: '8px',
               cursor: 'pointer',
-              boxShadow: isUsingGps ? '0 0 12px rgba(16, 185, 129, 0.4)' : 'none',
-              transition: 'all 0.15s ease',
             }}
           >
-            <MapPin size={14} style={{ color: isUsingGps ? '#ffffff' : '#38bdf8' }} />
+            <MapPin size={14} />
             <span>{isUsingGps ? 'GPS Position Locked' : 'Detect My Location'}</span>
           </button>
         </div>
 
-        {/* Selected Sector Coordinate Readout with Refreshing Indicator */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           {isLoading && (
             <div
@@ -514,17 +581,17 @@ export default function WeatherDashboard() {
                 display: 'flex',
                 alignItems: 'center',
                 gap: '6px',
-                background: 'rgba(56, 189, 248, 0.15)',
-                border: '1px solid #38bdf8',
-                borderRadius: '6px',
+                background: '#eff6ff',
+                border: '1px solid #bfdbfe',
+                borderRadius: '8px',
                 padding: '5px 10px',
                 fontSize: '11.5px',
-                color: '#38bdf8',
-                fontWeight: '700',
+                color: '#0284c7',
+                fontWeight: '600',
               }}
             >
               <RefreshCw size={13} className="spin-icon" />
-              <span>Refreshing Sea Telemetry...</span>
+              <span>Refreshing Telemetry...</span>
             </div>
           )}
 
@@ -533,25 +600,24 @@ export default function WeatherDashboard() {
               display: 'flex',
               alignItems: 'center',
               gap: '8px',
-              background: 'rgba(2, 132, 199, 0.12)',
-              border: '1px solid rgba(2, 132, 199, 0.3)',
-              borderRadius: '6px',
+              background: '#f8fafc',
+              border: '1px solid #e2e8f0',
+              borderRadius: '8px',
               padding: '5px 12px',
             }}
           >
-            <Crosshair size={14} style={{ color: '#38bdf8' }} />
-            <span style={{ fontSize: '12px', fontWeight: '700', color: '#e0f2fe' }}>
+            <Crosshair size={14} style={{ color: '#0284c7' }} />
+            <span style={{ fontSize: '12px', fontWeight: '600', color: '#0f172a' }}>
               {locName}
             </span>
             <span
               style={{
                 fontSize: '11px',
-                color: '#38bdf8',
-                fontFamily: 'monospace',
-                background: '#0f172a',
-                padding: '2px 6px',
-                borderRadius: '4px',
-                border: '1px solid #1e293b',
+                color: '#0369a1',
+                fontFamily: 'var(--font-mono)',
+                background: '#eff6ff',
+                padding: '2px 7px',
+                borderRadius: '6px',
               }}
             >
               {activeCoords.lat.toFixed(4)}°N, {activeCoords.lon.toFixed(4)}°E
@@ -570,101 +636,97 @@ export default function WeatherDashboard() {
           alignItems: 'start',
         }}
       >
-        {/* LEFT COLUMN: 12-Hour Timeline, KPI Cards, and Environmental Telemetry */}
+        {/* LEFT COLUMN */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          {/* Live Ocean Surface Conditions & Met-Ocean Telemetry Banner (Fills top space cleanly) */}
+          {/* Summary Strip */}
           <div
             style={{
-              background: 'linear-gradient(135deg, rgba(15, 23, 42, 0.95) 0%, rgba(30, 41, 59, 0.85) 100%)',
-              border: '1px solid rgba(56, 189, 248, 0.25)',
+              background: '#ffffff',
+              border: '1px solid #e2e8f0',
               borderRadius: '12px',
               padding: '14px 18px',
-              boxShadow: '0 6px 20px rgba(0, 0, 0, 0.25)',
+              boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))',
               gap: '14px',
               alignItems: 'center',
             }}
           >
-            {/* Station Coordinates & Location Profile */}
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
               <div
                 style={{
-                  width: '40px',
-                  height: '40px',
+                  width: '38px',
+                  height: '38px',
                   borderRadius: '10px',
-                  background: 'rgba(2, 132, 199, 0.15)',
-                  border: '1px solid rgba(2, 132, 199, 0.35)',
+                  background: '#eff6ff',
+                  border: '1px solid #bfdbfe',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
                   flexShrink: 0,
                 }}
               >
-                <Compass size={20} style={{ color: '#38bdf8' }} />
+                <Compass size={18} style={{ color: '#0284c7' }} />
               </div>
               <div style={{ minWidth: 0 }}>
-                <span style={{ fontSize: '10px', fontWeight: '800', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                <span style={{ fontSize: '10px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                   TARGET OFFING
                 </span>
-                <div style={{ fontSize: '13.5px', fontWeight: '800', color: '#f8fafc', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                <div style={{ fontSize: '13.5px', fontWeight: '700', color: '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                   {locName}
                 </div>
-                <span style={{ fontSize: '11px', color: '#38bdf8', fontFamily: 'monospace' }}>
+                <span style={{ fontSize: '11px', color: '#0284c7', fontFamily: 'var(--font-mono)' }}>
                   {activeCoords.lat.toFixed(4)}°N, {activeCoords.lon.toFixed(4)}°E
                 </span>
               </div>
             </div>
 
-            {/* Sea State */}
-            <div style={{ borderLeft: '1px solid #334155', paddingLeft: '14px' }}>
-              <span style={{ fontSize: '10px', fontWeight: '800', color: '#94a3b8', textTransform: 'uppercase' }}>
+            <div style={{ borderLeft: '1px solid #e2e8f0', paddingLeft: '14px' }}>
+              <span style={{ fontSize: '10px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase' }}>
                 SIGNIFICANT SEA STATE
               </span>
-              <div style={{ fontSize: '14px', fontWeight: '800', color: '#38bdf8', marginTop: '2px' }}>
-                🌊 {curr.wave_height_meters}m <span style={{ fontSize: '11px', color: '#94a3b8', fontWeight: '500' }}>({curr.wave_height_meters < 1.3 ? 'Slight/Smooth' : curr.wave_height_meters < 2.0 ? 'Moderate Sea' : 'Rough Sea'})</span>
+              <div style={{ fontSize: '14px', fontWeight: '700', color: '#0284c7', marginTop: '2px', fontFamily: 'var(--font-mono)' }}>
+                {curr.wave_height_meters ?? '—'} m <span style={{ fontSize: '11px', color: '#64748b', fontWeight: '500', fontFamily: 'var(--font-sans)' }}>({curr.wave_height_meters == null ? 'Syncing' : curr.wave_height_meters < 1.3 ? 'Slight/Smooth' : curr.wave_height_meters < 2.0 ? 'Moderate Sea' : 'Rough Sea'})</span>
               </div>
-              <span style={{ fontSize: '11px', color: '#cbd5e1' }}>
-                Swell {curr.swell_wave_height_meters}m · Period {curr.wave_period_seconds}s
+              <span style={{ fontSize: '11px', color: '#475569' }}>
+                Swell {curr.swell_wave_height_meters ?? '—'}m · Period {curr.wave_period_seconds ?? '—'}s
               </span>
             </div>
 
-            {/* Surface Wind */}
-            <div style={{ borderLeft: '1px solid #334155', paddingLeft: '14px' }}>
-              <span style={{ fontSize: '10px', fontWeight: '800', color: '#94a3b8', textTransform: 'uppercase' }}>
+            <div style={{ borderLeft: '1px solid #e2e8f0', paddingLeft: '14px' }}>
+              <span style={{ fontSize: '10px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase' }}>
                 SURFACE 10M WIND
               </span>
-              <div style={{ fontSize: '14px', fontWeight: '800', color: '#f8fafc', marginTop: '2px' }}>
-                💨 {curr.wind_speed_knots} kt <span style={{ fontSize: '11.5px', color: '#38bdf8' }}>{degToCompass(curr.wind_direction_deg)}</span>
+              <div style={{ fontSize: '14px', fontWeight: '700', color: '#0f172a', marginTop: '2px', fontFamily: 'var(--font-mono)' }}>
+                {curr.wind_speed_knots ?? '—'} kt <span style={{ fontSize: '11.5px', color: '#0284c7' }}>{curr.wind_direction_deg != null ? degToCompass(curr.wind_direction_deg) : '—'}</span>
               </div>
-              <span style={{ fontSize: '11px', color: '#cbd5e1' }}>
-                Gusts to {curr.wind_gusts_knots} kt · Beaufort Force {bft.force}
+              <span style={{ fontSize: '11px', color: '#475569' }}>
+                Gusts {curr.wind_gusts_knots ?? '—'} kt · Beaufort {curr.wind_speed_knots != null ? bft.force : '—'}
               </span>
             </div>
 
-            {/* SST & Barometer */}
-            <div style={{ borderLeft: '1px solid #334155', paddingLeft: '14px' }}>
-              <span style={{ fontSize: '10px', fontWeight: '800', color: '#94a3b8', textTransform: 'uppercase' }}>
-                SST & PRESSURE
+            <div style={{ borderLeft: '1px solid #e2e8f0', paddingLeft: '14px' }}>
+              <span style={{ fontSize: '10px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase' }}>
+                SST &amp; PRESSURE
               </span>
-              <div style={{ fontSize: '14px', fontWeight: '800', color: '#10b981', marginTop: '2px' }}>
-                🌡️ {curr.sst_celsius}°C <span style={{ fontSize: '11.5px', color: '#f59e0b', marginLeft: '6px' }}>⏱️ {curr.surface_pressure_hpa} hPa</span>
+              <div style={{ fontSize: '14px', fontWeight: '700', color: '#0d9488', marginTop: '2px', fontFamily: 'var(--font-mono)' }}>
+                {curr.sst_celsius ?? '—'}°C <span style={{ fontSize: '11.5px', color: '#475569', marginLeft: '6px' }}>{curr.surface_pressure_hpa ?? '—'} hPa</span>
               </div>
-              <span style={{ fontSize: '11px', color: '#cbd5e1' }}>
-                {tides ? `${tides.tidal_trend} (${tides.current_tide_height_m}m MSL)` : 'Coastal Tidal Window Active'}
+              <span style={{ fontSize: '11px', color: '#475569' }}>
+                {tides ? `${tides.tidal_trend} (${tides.current_tide_height_m}m MSL)` : 'Syncing tidal gauge...'}
               </span>
             </div>
           </div>
 
-          {/* 🕒 Next 12-Hour Operational Forecast Timeline (Starting strictly from Current Local Time) */}
+          {/* Next 12-Hour Forecast Section + Dual Curve */}
           <div
             className="forecast-timeline-section"
             style={{
-              background: 'linear-gradient(145deg, rgba(15, 23, 42, 0.95) 0%, rgba(30, 41, 59, 0.8) 100%)',
-              border: '1px solid #1e293b',
+              background: '#ffffff',
+              border: '1px solid #e2e8f0',
               borderRadius: '12px',
               padding: '16px',
-              boxShadow: '0 6px 20px rgba(0, 0, 0, 0.25)',
+              boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
             }}
           >
             <div
@@ -678,40 +740,42 @@ export default function WeatherDashboard() {
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Clock size={18} style={{ color: '#38bdf8' }} />
-                <h3 style={{ margin: 0, fontSize: '14.5px', fontWeight: '800', color: '#f8fafc' }}>
-                  Next 12-Hour Operational Sea State & Fishing Window
+                <Clock size={17} style={{ color: '#0284c7' }} />
+                <h3 style={{ margin: 0, fontSize: '14.5px', fontWeight: '700', color: '#0f172a' }}>
+                  12-Hour Wave &amp; Wind Forecast
                 </h3>
               </div>
               <span
                 style={{
                   fontSize: '11px',
-                  color: '#38bdf8',
-                  background: 'rgba(56, 189, 248, 0.1)',
-                  padding: '3px 8px',
-                  borderRadius: '4px',
-                  border: '1px solid rgba(56, 189, 248, 0.25)',
+                  color: '#0369a1',
+                  background: '#eff6ff',
+                  padding: '3px 9px',
+                  borderRadius: '999px',
+                  border: '1px solid #bfdbfe',
+                  fontWeight: '600',
                 }}
               >
-                Calculated from Current Local Time ({lastRefreshedAt || getFormattedNow()})
+                Solid = Wave (m) · Dashed = Wind (kts)
               </span>
             </div>
 
-            {/* Actionable Safe Window Banner */}
             <div
               style={{
-                background: 'linear-gradient(90deg, rgba(2, 132, 199, 0.15) 0%, rgba(14, 165, 233, 0.08) 100%)',
-                border: '1px solid rgba(2, 132, 199, 0.35)',
+                background: '#f0f9ff',
+                border: '1px solid #bae6fd',
                 borderRadius: '8px',
-                padding: '12px 16px',
+                padding: '10px 14px',
                 fontSize: '12.5px',
-                color: '#f0f9ff',
-                lineHeight: 1.55,
-                marginBottom: '14px',
+                color: '#0c4a6e',
+                lineHeight: 1.5,
+                marginBottom: '12px',
               }}
             >
               {safeWindow}
             </div>
+
+            <HourlyForecastSvgChart timeline={timeline12h} />
 
             {/* 12 Hourly Forecast Strip */}
             <div
@@ -720,110 +784,86 @@ export default function WeatherDashboard() {
                 display: 'flex',
                 gap: '10px',
                 overflowX: 'auto',
-                paddingBottom: '10px',
+                paddingBottom: '8px',
               }}
             >
               {timeline12h.length === 0 ? (
-                <div style={{ padding: '20px', color: '#94a3b8', fontSize: '12px', textAlign: 'center', width: '100%' }}>
+                <div style={{ padding: '20px', color: '#64748b', fontSize: '12px', textAlign: 'center', width: '100%' }}>
                   Loading 12-hour high-resolution marine forecast...
                 </div>
               ) : (
                 timeline12h.map((h, idx) => {
                   const isUnsafe = h.safety_level === 'UNSAFE' || h.wave_height_m >= 2.4;
                   const isCaution = h.safety_level === 'CAUTION' || (h.wave_height_m >= 1.7 && h.wave_height_m < 2.4);
-                  const badgeColor = isUnsafe ? '#ef4444' : isCaution ? '#f59e0b' : '#10b981';
-                  const badgeBg = isUnsafe ? 'rgba(239, 68, 68, 0.16)' : isCaution ? 'rgba(245, 158, 11, 0.16)' : 'rgba(16, 185, 129, 0.16)';
+                  const badgeColor = isUnsafe ? '#b91c1c' : isCaution ? '#b45309' : '#047857';
+                  const badgeBg = isUnsafe ? '#fef2f2' : isCaution ? '#fffbeb' : '#ecfdf5';
 
                   return (
                     <div
                       key={idx}
                       className="hourly-card"
                       style={{
-                        minWidth: '116px',
-                        background: '#090d16',
-                        border: `1px solid ${isUnsafe ? 'rgba(239, 68, 68, 0.45)' : isCaution ? 'rgba(245, 158, 11, 0.35)' : '#1e293b'}`,
+                        minWidth: '112px',
+                        background: '#f8fafc',
+                        border: `1px solid ${isUnsafe ? '#fecaca' : isCaution ? '#fde68a' : '#e2e8f0'}`,
                         borderRadius: '10px',
-                        padding: '12px 10px',
+                        padding: '10px 8px',
                         display: 'flex',
                         flexDirection: 'column',
                         alignItems: 'center',
-                        gap: '7px',
+                        gap: '6px',
                         textAlign: 'center',
-                        transition: 'transform 0.15s ease, border-color 0.15s ease',
                       }}
                     >
-                      {/* Hour Header */}
                       <span
                         style={{
                           fontSize: '11.5px',
-                          fontWeight: '800',
-                          color: idx === 0 ? '#38bdf8' : '#cbd5e1',
-                          letterSpacing: '-0.2px',
+                          fontWeight: '700',
+                          color: idx === 0 ? '#0284c7' : '#334155',
                         }}
                       >
                         {h.hour_display || (idx === 0 ? 'Now' : `+${idx}h`)}
                       </span>
 
-                      {/* Weather Icon & Condition */}
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '4px', margin: '2px 0' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                         {getWeatherIcon(h.weather_condition)}
-                        <span style={{ fontSize: '10.5px', color: '#94a3b8', maxWidth: '75px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        <span style={{ fontSize: '10.5px', color: '#64748b', maxWidth: '72px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                           {h.weather_condition?.split(' ')[0] || 'Clear'}
                         </span>
                       </div>
 
-                      {/* Significant Wave Height */}
                       <div
                         style={{
                           fontSize: '12px',
-                          fontWeight: '800',
+                          fontWeight: '700',
                           color: badgeColor,
                           background: badgeBg,
                           padding: '3px 6px',
-                          borderRadius: '5px',
+                          borderRadius: '6px',
                           width: '100%',
-                          border: `1px solid ${badgeColor}40`,
+                          fontFamily: 'var(--font-mono)',
                         }}
                       >
-                        🌊 {h.wave_height_m}m
+                        {h.wave_height_m}m
                       </div>
 
-                      {/* Wind Speed & Direction */}
-                      <div style={{ fontSize: '11px', color: '#cbd5e1', display: 'flex', alignItems: 'center', gap: '3px' }}>
-                        <Wind size={11} style={{ color: '#38bdf8' }} />
-                        <span>{h.wind_speed_kts} kt</span>
-                        <span style={{ color: '#94a3b8', fontSize: '10px' }}>{h.wind_cardinal || 'SW'}</span>
+                      <div style={{ fontSize: '11px', color: '#334155', display: 'flex', alignItems: 'center', gap: '3px', fontFamily: 'var(--font-mono)' }}>
+                        <Wind size={11} style={{ color: '#0284c7' }} />
+                        <span>{h.wind_speed_kts}kt</span>
+                        <span style={{ color: '#64748b', fontSize: '10px' }}>{h.wind_cardinal || 'SW'}</span>
                       </div>
 
-                      {/* Swell & Wave Period */}
                       <span style={{ fontSize: '9.5px', color: '#64748b' }}>
-                        Swell: {h.swell_wave_height_m || h.wave_height_m}m · {h.wave_period_s || 7}s
+                        Swl {h.swell_wave_height_m || h.wave_height_m}m · {h.wave_period_s || 7}s
                       </span>
 
-                      {/* Operational Advice (Only show caution/shelter when conditions warrant, no All Crafts Safe) */}
                       {h.wave_height_m > 2.2 ? (
-                        <span
-                          style={{
-                            fontSize: '9.5px',
-                            color: '#ef4444',
-                            fontWeight: '700',
-                            lineHeight: 1.25,
-                            marginTop: '2px',
-                          }}
-                        >
-                          🔴 Shelter Advised
+                        <span style={{ fontSize: '9.5px', color: '#dc2626', fontWeight: '700' }}>
+                          Shelter Advised
                         </span>
                       ) : h.wave_height_m > 1.65 ? (
-                        <span
-                          style={{
-                            fontSize: '9.5px',
-                            color: '#f59e0b',
-                            fontWeight: '700',
-                            lineHeight: 1.25,
-                            marginTop: '2px',
-                          }}
-                        >
-                          🟡 Caution Swell
+                        <span style={{ fontSize: '9.5px', color: '#d97706', fontWeight: '700' }}>
+                          Caution Swell
                         </span>
                       ) : null}
                     </div>
@@ -833,134 +873,139 @@ export default function WeatherDashboard() {
             </div>
           </div>
 
-          {/* Primary Marine Telemetry KPI Grid (4 Cards) */}
+          {/* Primary Marine Telemetry KPI Grid */}
           <div
             className="weather-kpi-grid"
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(225px, 1fr))',
               gap: '12px',
             }}
           >
-            {/* 10M Surface Wind */}
-            <div className="kpi-card" style={{ background: '#0f172a', border: '1.5px solid #334155', borderRadius: '10px', padding: '14px', boxShadow: '0 4px 14px rgba(0, 0, 0, 0.25)' }}>
-              <div className="kpi-top" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                <span className="kpi-lbl" style={{ fontSize: '11px', fontWeight: '800', color: '#94a3b8' }}>10M SURFACE WIND</span>
-                <Wind size={18} style={{ color: '#0284c7' }} />
+            {/* 10M Surface Wind + SVG Compass Dial */}
+            <div className="kpi-card" style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '14px', boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)' }}>
+              <div className="kpi-top" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                <span className="kpi-lbl" style={{ fontSize: '11px', fontWeight: '700', color: '#64748b' }}>10M SURFACE WIND</span>
+                <Wind size={16} style={{ color: '#0284c7' }} />
               </div>
-              <div className="kpi-val-row" style={{ display: 'flex', alignItems: 'baseline', gap: '6px', marginBottom: '4px' }}>
-                <span className="kpi-val" style={{ fontSize: '26px', fontWeight: '800', color: '#f8fafc', fontFamily: 'monospace' }}>
-                  {curr.wind_speed_knots}
-                </span>
-                <span className="kpi-unit" style={{ fontSize: '13px', color: '#94a3b8', fontWeight: '600' }}>knots</span>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                <div>
+                  <div className="kpi-val-row" style={{ display: 'flex', alignItems: 'baseline', gap: '6px', marginBottom: '4px' }}>
+                    <span className="kpi-val" style={{ fontSize: '26px', fontWeight: '800', color: '#0f172a', fontFamily: 'var(--font-mono)' }}>
+                      {curr.wind_speed_knots ?? '—'}
+                    </span>
+                    <span className="kpi-unit" style={{ fontSize: '13px', color: '#64748b', fontWeight: '600' }}>knots</span>
+                  </div>
+                  <span className="kpi-sub" style={{ fontSize: '11.5px', color: '#475569' }}>
+                    Gusts {curr.wind_gusts_knots ?? '—'} kt · {curr.wind_direction_deg != null ? `${degToCompass(curr.wind_direction_deg)} (${curr.wind_direction_deg}°)` : '—'}
+                  </span>
+                </div>
+                <WindCompassDial deg={curr.wind_direction_deg} />
               </div>
-              <span className="kpi-sub" style={{ fontSize: '11px', color: '#cbd5e1' }}>
-                Gusts to {curr.wind_gusts_knots} kt · {degToCompass(curr.wind_direction_deg)} ({curr.wind_direction_deg}°)
-              </span>
-              <div style={{ marginTop: '6px', fontSize: '10.5px', color: '#38bdf8' }}>
-                Beaufort Scale: Force {bft.force} ({bft.desc})
+              <div style={{ marginTop: '6px', fontSize: '11px', color: '#0284c7', fontWeight: '600' }}>
+                {curr.wind_speed_knots != null ? `Beaufort Force ${bft.force} (${bft.desc})` : 'Syncing Beaufort state...'}
               </div>
             </div>
 
-            {/* Significant Wave Height */}
-            <div className="kpi-card" style={{ background: '#0f172a', border: '1.5px solid #334155', borderRadius: '10px', padding: '14px', boxShadow: '0 4px 14px rgba(0, 0, 0, 0.25)' }}>
-              <div className="kpi-top" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                <span className="kpi-lbl" style={{ fontSize: '11px', fontWeight: '800', color: '#94a3b8' }}>SIGNIFICANT WAVE HEIGHT</span>
-                <Waves size={18} style={{ color: '#06b6d4' }} />
+            {/* Significant Wave Height + Mini SVG Sparkline */}
+            <div className="kpi-card" style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '14px', boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)' }}>
+              <div className="kpi-top" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                <span className="kpi-lbl" style={{ fontSize: '11px', fontWeight: '700', color: '#64748b' }}>SIGNIFICANT WAVE HEIGHT</span>
+                <Waves size={16} style={{ color: '#0284c7' }} />
               </div>
-              <div className="kpi-val-row" style={{ display: 'flex', alignItems: 'baseline', gap: '6px', marginBottom: '4px' }}>
-                <span className="kpi-val" style={{ fontSize: '26px', fontWeight: '800', color: '#38bdf8', fontFamily: 'monospace' }}>
-                  {curr.wave_height_meters}
+              <div className="kpi-val-row" style={{ display: 'flex', alignItems: 'baseline', gap: '6px', marginBottom: '2px' }}>
+                <span className="kpi-val" style={{ fontSize: '26px', fontWeight: '800', color: '#0284c7', fontFamily: 'var(--font-mono)' }}>
+                  {curr.wave_height_meters ?? '—'}
                 </span>
-                <span className="kpi-unit" style={{ fontSize: '13px', color: '#94a3b8', fontWeight: '600' }}>meters</span>
+                <span className="kpi-unit" style={{ fontSize: '13px', color: '#64748b', fontWeight: '600' }}>meters</span>
               </div>
-              <span className="kpi-sub" style={{ fontSize: '11px', color: '#cbd5e1' }}>
-                Swell: {curr.swell_wave_height_meters}m · Period: {curr.wave_period_seconds}s
+              <span className="kpi-sub" style={{ fontSize: '11.5px', color: '#475569' }}>
+                Swell {curr.swell_wave_height_meters ?? '—'}m · Period {curr.wave_period_seconds ?? '—'}s
               </span>
-              <div style={{ marginTop: '6px', fontSize: '10.5px', color: curr.wave_height_meters > 1.8 ? '#f59e0b' : '#10b981' }}>
-                Sea Condition: {curr.wave_height_meters < 1.3 ? 'Slight / Smooth' : curr.wave_height_meters < 2.2 ? 'Moderate Sea' : 'Rough Sea'}
-              </div>
+              <MiniWaveSparkline timeline={timeline12h} />
             </div>
 
             {/* Sea Surface Temp (SST) */}
-            <div className="kpi-card" style={{ background: '#0f172a', border: '1.5px solid #334155', borderRadius: '10px', padding: '14px', boxShadow: '0 4px 14px rgba(0, 0, 0, 0.25)' }}>
+            <div className="kpi-card" style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '14px', boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)' }}>
               <div className="kpi-top" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                <span className="kpi-lbl" style={{ fontSize: '11px', fontWeight: '800', color: '#94a3b8' }}>SEA SURFACE TEMP (SST)</span>
-                <Thermometer size={18} style={{ color: '#10b981' }} />
+                <span className="kpi-lbl" style={{ fontSize: '11px', fontWeight: '700', color: '#64748b' }}>SEA SURFACE TEMP (SST)</span>
+                <Thermometer size={16} style={{ color: '#0d9488' }} />
               </div>
               <div className="kpi-val-row" style={{ display: 'flex', alignItems: 'baseline', gap: '6px', marginBottom: '4px' }}>
-                <span className="kpi-val" style={{ fontSize: '26px', fontWeight: '800', color: '#10b981', fontFamily: 'monospace' }}>
-                  {curr.sst_celsius}
+                <span className="kpi-val" style={{ fontSize: '26px', fontWeight: '800', color: '#0d9488', fontFamily: 'var(--font-mono)' }}>
+                  {curr.sst_celsius ?? '—'}
                 </span>
-                <span className="kpi-unit" style={{ fontSize: '13px', color: '#94a3b8', fontWeight: '600' }}>°C</span>
+                <span className="kpi-unit" style={{ fontSize: '13px', color: '#64748b', fontWeight: '600' }}>°C</span>
               </div>
-              <span className="kpi-sub" style={{ fontSize: '11px', color: '#cbd5e1' }}>
-                Air Temp: {curr.temperature_celsius || 29.2}°C · Thermocline Active
+              <span className="kpi-sub" style={{ fontSize: '11.5px', color: '#475569' }}>
+                Air Temp: {curr.temperature_celsius != null ? `${curr.temperature_celsius}°C` : '—'}
               </span>
-              <div style={{ marginTop: '6px', fontSize: '10.5px', color: '#94a3b8' }}>
-                Oceansat-3 SSTM / Sentinel-3 Assimilated
+              <div style={{ marginTop: '6px', fontSize: '11px', color: '#64748b' }}>
+                {weatherData?.data_provenance?.satellite_sst || 'Open-Meteo Marine SST'}
               </div>
             </div>
 
             {/* Barometric Pressure */}
-            <div className="kpi-card" style={{ background: '#0f172a', border: '1.5px solid #334155', borderRadius: '10px', padding: '14px', boxShadow: '0 4px 14px rgba(0, 0, 0, 0.25)' }}>
+            <div className="kpi-card" style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '14px', boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)' }}>
               <div className="kpi-top" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                <span className="kpi-lbl" style={{ fontSize: '11px', fontWeight: '800', color: '#94a3b8' }}>BAROMETRIC PRESSURE</span>
-                <Gauge size={18} style={{ color: '#f59e0b' }} />
+                <span className="kpi-lbl" style={{ fontSize: '11px', fontWeight: '700', color: '#64748b' }}>BAROMETRIC PRESSURE</span>
+                <Gauge size={16} style={{ color: '#d97706' }} />
               </div>
               <div className="kpi-val-row" style={{ display: 'flex', alignItems: 'baseline', gap: '6px', marginBottom: '4px' }}>
-                <span className="kpi-val" style={{ fontSize: '26px', fontWeight: '800', color: '#f59e0b', fontFamily: 'monospace' }}>
-                  {curr.surface_pressure_hpa}
+                <span className="kpi-val" style={{ fontSize: '26px', fontWeight: '800', color: '#0f172a', fontFamily: 'var(--font-mono)' }}>
+                  {curr.surface_pressure_hpa ?? '—'}
                 </span>
-                <span className="kpi-unit" style={{ fontSize: '13px', color: '#94a3b8', fontWeight: '600' }}>hPa</span>
+                <span className="kpi-unit" style={{ fontSize: '13px', color: '#64748b', fontWeight: '600' }}>hPa</span>
               </div>
-              <span className="kpi-sub" style={{ fontSize: '11px', color: '#cbd5e1' }}>
-                {curr.surface_pressure_hpa < 1005 ? '⚠️ Depression / Low Pressure Watch' : 'Stable Coastal Pressure Gradient'}
+              <span className="kpi-sub" style={{ fontSize: '11.5px', color: '#475569' }}>
+                {curr.surface_pressure_hpa != null && curr.surface_pressure_hpa < 1005 ? 'Low Pressure / Squall Watch' : 'Normal Atmospheric Pressure'}
               </span>
-              <div style={{ marginTop: '6px', fontSize: '10.5px', color: '#94a3b8' }}>
-                Atmospheric Trend: Steady
+              <div style={{ marginTop: '6px', fontSize: '11px', color: '#64748b' }}>
+                Trend: {curr.pressure_trend || '—'}
               </div>
             </div>
 
             {/* Optical Visibility */}
-            <div className="kpi-card" style={{ background: '#0f172a', border: '1.5px solid #334155', borderRadius: '10px', padding: '14px', boxShadow: '0 4px 14px rgba(0, 0, 0, 0.25)' }}>
+            <div className="kpi-card" style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '14px', boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)' }}>
               <div className="kpi-top" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                <span className="kpi-lbl" style={{ fontSize: '11px', fontWeight: '800', color: '#94a3b8' }}>OPTICAL VISIBILITY</span>
-                <Eye size={18} style={{ color: '#38bdf8' }} />
+                <span className="kpi-lbl" style={{ fontSize: '11px', fontWeight: '700', color: '#64748b' }}>OPTICAL VISIBILITY</span>
+                <Eye size={16} style={{ color: '#0284c7' }} />
               </div>
               <div className="kpi-val-row" style={{ display: 'flex', alignItems: 'baseline', gap: '6px', marginBottom: '4px' }}>
-                <span className="kpi-val" style={{ fontSize: '26px', fontWeight: '800', color: '#38bdf8', fontFamily: 'monospace' }}>
-                  8.5
+                <span className="kpi-val" style={{ fontSize: '26px', fontWeight: '800', color: '#0f172a', fontFamily: 'var(--font-mono)' }}>
+                  {curr.visibility_nm ?? '—'}
                 </span>
-                <span className="kpi-unit" style={{ fontSize: '13px', color: '#94a3b8', fontWeight: '600' }}>NM</span>
+                <span className="kpi-unit" style={{ fontSize: '13px', color: '#64748b', fontWeight: '600' }}>NM</span>
               </div>
-              <span className="kpi-sub" style={{ fontSize: '11px', color: '#cbd5e1', fontWeight: '600' }}>
-                8.5 Nautical Miles (Good Horizon Clarity)
+              <span className="kpi-sub" style={{ fontSize: '11.5px', color: '#475569', fontWeight: '600' }}>
+                {curr.visibility_nm != null
+                  ? `${curr.visibility_nm} NM (${curr.visibility_nm >= 5 ? 'Good Horizon Clarity' : curr.visibility_nm >= 2 ? 'Moderate Haze' : 'Low Visibility / Fog'})`
+                  : 'Syncing visibility...'}
               </span>
-              <div style={{ marginTop: '6px', fontSize: '10.5px', color: '#94a3b8' }}>
-                No maritime fog or heavy squall haze
+              <div style={{ marginTop: '6px', fontSize: '11px', color: '#64748b' }}>
+                {curr.visibility_km != null ? `${curr.visibility_km} km optical range` : 'Horizontal visibility'}
               </div>
             </div>
 
             {/* Coastal Tidal Harmonic */}
-            <div className="kpi-card" style={{ background: '#0f172a', border: '1.5px solid #334155', borderRadius: '10px', padding: '14px', boxShadow: '0 4px 14px rgba(0, 0, 0, 0.25)' }}>
+            <div className="kpi-card" style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '14px', boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)' }}>
               <div className="kpi-top" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                <span className="kpi-lbl" style={{ fontSize: '11px', fontWeight: '800', color: '#94a3b8' }}>COASTAL TIDAL HARMONIC</span>
-                <Compass size={18} style={{ color: '#10b981' }} />
+                <span className="kpi-lbl" style={{ fontSize: '11px', fontWeight: '700', color: '#64748b' }}>COASTAL TIDAL HARMONIC</span>
+                <Compass size={16} style={{ color: '#059669' }} />
               </div>
               <div className="kpi-val-row" style={{ display: 'flex', alignItems: 'baseline', gap: '6px', marginBottom: '4px' }}>
-                <span className="kpi-val" style={{ fontSize: '20px', fontWeight: '800', color: '#10b981', fontFamily: 'monospace' }}>
-                  {tides?.tidal_trend || 'FALLING (EBB)'}
+                <span className="kpi-val" style={{ fontSize: '19px', fontWeight: '800', color: '#059669', fontFamily: 'var(--font-mono)' }}>
+                  {tides?.tidal_trend || '—'}
                 </span>
-                <span className="kpi-unit" style={{ fontSize: '12px', color: '#94a3b8', fontWeight: '600' }}>
-                  ({tides?.current_tide_height_m != null ? `${tides.current_tide_height_m}m` : '0.76m'} MSL)
+                <span className="kpi-unit" style={{ fontSize: '12px', color: '#64748b', fontWeight: '600' }}>
+                  ({tides?.current_tide_height_m != null ? `${tides.current_tide_height_m}m` : '—'} MSL)
                 </span>
               </div>
-              <span className="kpi-sub" style={{ fontSize: '11px', color: '#cbd5e1' }}>
-                Next High: {tides?.next_high_tide || '21:43 UTC'} · Next Low: {tides?.next_low_tide || '00:49 UTC'}
+              <span className="kpi-sub" style={{ fontSize: '11.5px', color: '#475569' }}>
+                High: {tides?.next_high_tide || '—'} · Low: {tides?.next_low_tide || '—'}
               </span>
-              <div style={{ marginTop: '6px', fontSize: '10.5px', color: '#94a3b8' }}>
-                Chart Datum (CD) / Harmonic Gauge Active
+              <div style={{ marginTop: '6px', fontSize: '11px', color: '#64748b' }}>
+                {tides?.datum || 'Chart Datum / Sea Level Height'}
               </div>
             </div>
           </div>
@@ -969,11 +1014,11 @@ export default function WeatherDashboard() {
         {/* RIGHT COLUMN: Interactive Ocean Leaflet Mini-Map Box */}
         <div
           style={{
-            background: '#090d16',
-            border: '1px solid rgba(56, 189, 248, 0.3)',
+            background: '#ffffff',
+            border: '1px solid #e2e8f0',
             borderRadius: '12px',
             padding: '16px',
-            boxShadow: '0 6px 22px rgba(0, 0, 0, 0.4)',
+            boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
             display: 'flex',
             flexDirection: 'column',
             gap: '12px',
@@ -981,34 +1026,32 @@ export default function WeatherDashboard() {
             top: '20px',
           }}
         >
-          {/* Mini-Map Header */}
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <Navigation size={18} style={{ color: '#38bdf8' }} />
-              <h3 style={{ margin: 0, fontSize: '14.5px', fontWeight: '800', color: '#f8fafc' }}>
+              <Navigation size={17} style={{ color: '#0284c7' }} />
+              <h3 style={{ margin: 0, fontSize: '14.5px', fontWeight: '700', color: '#0f172a' }}>
                 Ocean Location Radar
               </h3>
             </div>
             <span
               style={{
-                fontSize: '10.5px',
-                fontWeight: '700',
-                background: 'rgba(56, 189, 248, 0.15)',
-                color: '#38bdf8',
-                padding: '2px 8px',
-                borderRadius: '4px',
-                border: '1px solid rgba(56, 189, 248, 0.3)',
+                fontSize: '11px',
+                fontWeight: '600',
+                background: '#eff6ff',
+                color: '#0369a1',
+                padding: '3px 9px',
+                borderRadius: '999px',
+                border: '1px solid #bfdbfe',
               }}
             >
-              Interactive Marine Map
+              Click / Drag Pin
             </span>
           </div>
 
-          <p style={{ margin: 0, fontSize: '11.5px', color: '#94a3b8', lineHeight: '1.45' }}>
-            Click anywhere on the map or drag the radar pin to instantly calculate real-time weather & 12-hour forecast at that exact sea coordinate.
+          <p style={{ margin: 0, fontSize: '12px', color: '#64748b', lineHeight: '1.45' }}>
+            Click anywhere on the map or drag the pin to query real-time weather &amp; 12-hour forecast at that sea coordinate.
           </p>
 
-          {/* Leaflet Map DOM Container */}
           <div
             style={{
               position: 'relative',
@@ -1016,8 +1059,7 @@ export default function WeatherDashboard() {
               height: '420px',
               borderRadius: '10px',
               overflow: 'hidden',
-              border: '1px solid #334155',
-              boxShadow: 'inset 0 0 20px rgba(0, 0, 0, 0.6)',
+              border: '1px solid #cbd5e1',
             }}
           >
             <div
@@ -1029,56 +1071,41 @@ export default function WeatherDashboard() {
               }}
             />
 
-            {/* In-Map Coordinate HUD Overlay */}
             <div
               style={{
                 position: 'absolute',
                 bottom: '10px',
                 left: '10px',
                 zIndex: 500,
-                background: 'rgba(15, 23, 42, 0.88)',
+                background: 'rgba(255, 255, 255, 0.94)',
                 backdropFilter: 'blur(6px)',
-                border: '1px solid rgba(56, 189, 248, 0.35)',
-                borderRadius: '6px',
+                border: '1px solid #cbd5e1',
+                borderRadius: '8px',
                 padding: '6px 10px',
                 fontSize: '11px',
-                color: '#f8fafc',
-                boxShadow: '0 2px 10px rgba(0,0,0,0.5)',
+                color: '#0f172a',
+                boxShadow: '0 2px 8px rgba(15, 23, 42, 0.14)',
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                {isLoading ? (
-                  <RefreshCw size={12} className="spin-icon" style={{ color: '#38bdf8' }} />
-                ) : (
-                  <span
-                    style={{
-                      width: '6px',
-                      height: '6px',
-                      borderRadius: '50%',
-                      background: '#38bdf8',
-                      boxShadow: '0 0 6px #38bdf8',
-                    }}
-                  />
-                )}
-                <span style={{ fontFamily: 'monospace', fontWeight: '700' }}>
+                <span style={{ fontFamily: 'var(--font-mono)', fontWeight: '700' }}>
                   {activeCoords.lat.toFixed(4)}°N, {activeCoords.lon.toFixed(4)}°E
                 </span>
                 {isLoading && (
-                  <span style={{ fontSize: '10px', color: '#38bdf8', fontWeight: '700' }}>
+                  <span style={{ fontSize: '10px', color: '#0284c7', fontWeight: '700' }}>
                     [Updating...]
                   </span>
                 )}
               </div>
-              <span style={{ fontSize: '10px', color: '#94a3b8' }}>
+              <span style={{ fontSize: '10.5px', color: '#64748b' }}>
                 {locName}
               </span>
             </div>
           </div>
 
-          {/* Quick Harbor Jump Chips */}
           <div>
-            <span style={{ fontSize: '11px', fontWeight: '700', color: '#94a3b8', textTransform: 'uppercase', display: 'block', marginBottom: '6px' }}>
-              Quick Coastal Jump:
+            <span style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', display: 'block', marginBottom: '6px' }}>
+              Quick Harbor Jump:
             </span>
             <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
               {WEATHER_PORTS.slice(0, 8).map((p) => {
@@ -1089,15 +1116,14 @@ export default function WeatherDashboard() {
                     type="button"
                     onClick={() => handlePortChange(p.id)}
                     style={{
-                      fontSize: '11px',
+                      fontSize: '11.5px',
                       fontWeight: '600',
-                      padding: '4px 8px',
-                      background: isActive ? '#0284c7' : '#1e293b',
-                      color: isActive ? '#ffffff' : '#cbd5e1',
-                      border: `1px solid ${isActive ? '#38bdf8' : '#334155'}`,
-                      borderRadius: '5px',
+                      padding: '4px 10px',
+                      background: isActive ? '#0284c7' : '#f8fafc',
+                      color: isActive ? '#ffffff' : '#334155',
+                      border: `1px solid ${isActive ? '#0284c7' : '#cbd5e1'}`,
+                      borderRadius: '6px',
                       cursor: 'pointer',
-                      transition: 'all 0.15s ease',
                     }}
                   >
                     {p.name.split(' ')[0]}
