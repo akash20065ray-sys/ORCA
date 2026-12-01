@@ -148,8 +148,10 @@ async def get_all_pfz_zones(
                     landing = z.get("landing_center", "Port")
                     z["steer_instruction"] = f"From {landing}, steer {bearing_deg}° {bearing_card} for {dist_nm} NM. Target {z.get('depth_meters', 60)}m depth contour."
 
-                z.setdefault("wave_height_m", 1.3)
-                z.setdefault("wind_speed_kts", 13.0)
+                z.setdefault("wave_height_m", None)
+                z.setdefault("wind_speed_kts", None)
+                z["is_live_telemetry"] = False
+                z.setdefault("data_source", "INCOIS Static Advisory Baseline (call /api/pfz/forecast for live satellite scan)")
 
             if craft_type:
                 ct = craft_type.lower().strip()
@@ -190,8 +192,9 @@ async def get_local_fishermen_pfz(
                 z.setdefault("safety_status", "SAFE")
                 z.setdefault("safety_reason", "Verified Artisanal Coastal Corridor")
                 z.setdefault("species_association", z.get("target_species", []))
-                z.setdefault("wave_height_m", 1.1)
-                z.setdefault("wind_speed_kts", 11.0)
+                z.setdefault("wave_height_m", None)
+                z.setdefault("wind_speed_kts", None)
+                z.setdefault("is_live_telemetry", False)
             if craft_type:
                 ct = craft_type.lower().strip()
                 if ct in ["artisanal", "local", "small"]:
