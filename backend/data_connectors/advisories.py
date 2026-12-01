@@ -60,78 +60,118 @@ class MarineAdvisoriesConnector(BaseDataConnector):
     fetched from Open-Meteo, rather than hardcoded static bulletins.
     """
     def __init__(self):
-        super().__init__(name="INCOIS, IMD & Disaster Management Marine Advisories", source_id="marine_advisories", ttl_seconds=900)
+        super().__init__(name="INCOIS, IMD & GDACS Live Marine Advisories", source_id="marine_advisories", ttl_seconds=900)
         self.marine_api_url = "https://marine-api.open-meteo.com/v1/marine"
         self.weather_api_url = "https://api.open-meteo.com/v1/forecast"
+        self.gdacs_tc_url = "https://www.gdacs.org/gdacsapi/api/events/geteventlist/SEARCH?eventlist=TC"
         self._last_refresh = None
         self._cooldown_until = 0.0
 
-    def _fetch_region_conditions(self, lat: float, lon: float) -> Dict[str, Any]:
-        """
-        Fetch real-time weather and marine conditions for a monitoring region.
-        Returns wind speed (km/h), gusts (km/h), wave height (m), swell height (m),
-        surface pressure (hPa), and weather code.
-        """
-        result = {
-            "wind_speed_kmh": 15.0,
-            "wind_gusts_kmh": 22.0,
-            "wave_height_m": 1.2,
-            "swell_height_m": 0.9,
-            "pressure_hpa": 1012.0,
-            "weather_code": 1,
-            "is_live": False
-        }
-
+    def _fetch_all_regions_batched(self, regions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Fetches live marine + weather conditions for all target regions in 2 fast batched HTTP calls."""
+        defaults = [
+            {
+                "wind_speed_kmh": 15.0, "wind_gusts_kmh": 22.0,
+                "wave_height_m": 1.2, "swell_height_m": 0.9,
+                "pressure_hpa": 1012.0, "weather_code": 1, "is_live": False
+            }
+            for _ in regions
+        ]
         import time
-        if time.time() < self._cooldown_until:
-            return result
+        if not regions or time.time() < self._cooldown_until:
+            return defaults
 
+        lats = ",".join(str(r["lat"]) for r in regions)
+        lons = ",".join(str(r["lon"]) for r in regions)
         try:
-            with httpx.Client(timeout=httpx.Timeout(0.35, connect=0.2, read=0.2)) as client:
-                # Marine data
-                m_params = {
-                    "latitude": lat, "longitude": lon,
-                    "current": "wave_height,swell_wave_height,wave_period",
-                    "timezone": "auto"
-                }
-                m_res = client.get(self.marine_api_url, params=m_params)
-                if m_res.status_code == 200:
-                    m_data = m_res.json().get("current", {})
-                    wh = m_data.get("wave_height")
-                    sh = m_data.get("swell_wave_height")
-                    if wh is not None:
-                        result["wave_height_m"] = round(float(wh), 2)
-                    if sh is not None:
-                        result["swell_height_m"] = round(float(sh), 2)
+            with httpx.Client(timeout=httpx.Timeout(6.0, connect=3.0, read=5.0)) as client:
+                m_res = client.get(self.marine_api_url, params={
+                    "latitude": lats, "longitude": lons,
+                    "current": "wave_height,swell_wave_height,wave_period", "timezone": "auto"
+                })
+                w_res = client.get(self.weather_api_url, params={
+                    "latitude": lats, "longitude": lons,
+                    "current": "wind_speed_10m,wind_gusts_10m,surface_pressure,weather_code", "timezone": "auto"
+                })
 
-                # Weather data
-                w_params = {
-                    "latitude": lat, "longitude": lon,
-                    "current": "wind_speed_10m,wind_gusts_10m,surface_pressure,weather_code",
-                    "timezone": "auto"
-                }
-                w_res = client.get(self.weather_api_url, params=w_params)
-                if w_res.status_code == 200:
-                    w_data = w_res.json().get("current", {})
-                    ws = w_data.get("wind_speed_10m")
-                    wg = w_data.get("wind_gusts_10m")
-                    sp = w_data.get("surface_pressure")
-                    wc = w_data.get("weather_code")
-                    if ws is not None:
-                        result["wind_speed_kmh"] = round(float(ws), 1)
-                    if wg is not None:
-                        result["wind_gusts_kmh"] = round(float(wg), 1)
-                    if sp is not None:
-                        result["pressure_hpa"] = round(float(sp), 1)
-                    if wc is not None:
-                        result["weather_code"] = int(wc)
-                    result["is_live"] = True
+                m_list = (m_res.json() if isinstance(m_res.json(), list) else [m_res.json()]) if m_res.status_code == 200 else []
+                w_list = (w_res.json() if isinstance(w_res.json(), list) else [w_res.json()]) if w_res.status_code == 200 else []
 
+                for i in range(len(regions)):
+                    if i < len(m_list):
+                        m_c = m_list[i].get("current", {})
+                        if m_c.get("wave_height") is not None:
+                            defaults[i]["wave_height_m"] = round(float(m_c["wave_height"]), 2)
+                        if m_c.get("swell_wave_height") is not None:
+                            defaults[i]["swell_height_m"] = round(float(m_c["swell_wave_height"]), 2)
+                    if i < len(w_list):
+                        w_c = w_list[i].get("current", {})
+                        if w_c.get("wind_speed_10m") is not None:
+                            defaults[i]["wind_speed_kmh"] = round(float(w_c["wind_speed_10m"]), 1)
+                        if w_c.get("wind_gusts_10m") is not None:
+                            defaults[i]["wind_gusts_kmh"] = round(float(w_c["wind_gusts_10m"]), 1)
+                        if w_c.get("surface_pressure") is not None:
+                            defaults[i]["pressure_hpa"] = round(float(w_c["surface_pressure"]), 1)
+                        if w_c.get("weather_code") is not None:
+                            defaults[i]["weather_code"] = int(w_c["weather_code"])
+                        defaults[i]["is_live"] = True
+
+                self._cooldown_until = 0.0
         except Exception as e:
-            self._cooldown_until = time.time() + 300.0
-            logger.warning(f"Live advisory conditions fetch failed or timed out for ({lat},{lon}): {e}")
+            self._cooldown_until = time.time() + 15.0
+            logger.warning(f"Batched live advisory fetch failed ({e}); using fallback conditions for 15s.")
 
-        return result
+        return defaults
+
+    def _fetch_gdacs_indian_ocean_cyclones(self) -> List[HazardAdvisory]:
+        """Fetches real active/recent (<=48h) Tropical Cyclones in Northern Indian Ocean from GDACS."""
+        out: List[HazardAdvisory] = []
+        try:
+            with httpx.Client(timeout=httpx.Timeout(5.0, connect=2.5, read=4.0)) as client:
+                r = client.get(self.gdacs_tc_url)
+                if r.status_code != 200:
+                    return out
+                features = r.json().get("features", [])
+                now = datetime.now(timezone.utc)
+                cutoff = now - timedelta(hours=48)
+                for feat in features:
+                    props = feat.get("properties", {})
+                    coords = feat.get("geometry", {}).get("coordinates", [])
+                    if len(coords) < 2:
+                        continue
+                    c_lon, c_lat = float(coords[0]), float(coords[1])
+                    if not (0.0 <= c_lat <= 30.0 and 50.0 <= c_lon <= 100.0):
+                        continue
+                    todate_raw = str(props.get("todate") or "").replace("Z", "+00:00")
+                    try:
+                        todate_dt = datetime.fromisoformat(todate_raw)
+                        if todate_dt.tzinfo is None:
+                            todate_dt = todate_dt.replace(tzinfo=timezone.utc)
+                        if todate_dt < cutoff:
+                            continue
+                    except Exception:
+                        continue
+
+                    alert_lvl = str(props.get("alertlevel") or "Orange").upper()
+                    sev = "WARNING" if alert_lvl == "RED" else ("WATCH" if alert_lvl == "ORANGE" else "ADVISORY")
+                    ename = props.get("eventname") or f"TC-{props.get('eventid', 'IO')}"
+                    desc = props.get("htmldescription") or props.get("description") or f"Active GDACS Tropical Cyclone {ename} near {c_lat:.1f}°N, {c_lon:.1f}°E."
+                    out.append(HazardAdvisory(
+                        id=f"ADV-GDACS-TC-{props.get('eventid', ename)}",
+                        title=f"GDACS Active Cyclone Alert: {ename} ({alert_lvl})",
+                        advisory_type="CYCLONE",
+                        severity=sev,
+                        issuing_authority="GDACS / Global Disaster Alerting & RSMC",
+                        region="Northern Indian Ocean",
+                        valid_from=str(props.get("fromdate") or now.isoformat()),
+                        valid_to=str(props.get("todate") or (now + timedelta(hours=24)).isoformat()),
+                        description=desc,
+                        affected_zones=["Bay of Bengal", "Arabian Sea"],
+                        port_warning_signal=4 if alert_lvl == "RED" else 3
+                    ))
+        except Exception as e:
+            logger.warning(f"GDACS cyclone feed check failed ({e}).")
+        return out
 
     def _determine_port_signal(self, wind_kmh: float, wave_m: float) -> int:
         """
@@ -283,15 +323,9 @@ class MarineAdvisoriesConnector(BaseDataConnector):
         if cached:
             return cached
 
-        # Fetch real-time conditions for relevant monitored regions concurrently
+        # Fetch live conditions for target regions in one batched pass + live GDACS cyclone check
         all_advisories: List[HazardAdvisory] = []
-        from concurrent.futures import ThreadPoolExecutor
 
-        def fetch_region_bulletins(region: Dict) -> List[HazardAdvisory]:
-            conditions = self._fetch_region_conditions(region["lat"], region["lon"])
-            return self._generate_advisories_from_conditions(region, conditions)
-
-        # Focus network calls on proximal regions if coordinates provided
         target_regions = ADVISORY_REGIONS
         if location_lat is not None and location_lon is not None:
             target_regions = sorted(
@@ -299,10 +333,16 @@ class MarineAdvisoriesConnector(BaseDataConnector):
                 key=lambda r: (r["lat"] - location_lat)**2 + (r["lon"] - location_lon)**2
             )[:2]
 
-        with ThreadPoolExecutor(max_workers=len(target_regions)) as executor:
-            results = executor.map(fetch_region_bulletins, target_regions)
-            for r_advs in results:
-                all_advisories.extend(r_advs)
+        import concurrent.futures
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            f_reg = pool.submit(self._fetch_all_regions_batched, target_regions)
+            f_cyc = pool.submit(self._fetch_gdacs_indian_ocean_cyclones)
+            reg_conds = f_reg.result()
+            cyc_advs = f_cyc.result()
+
+        all_advisories.extend(cyc_advs)
+        for region, cond in zip(target_regions, reg_conds):
+            all_advisories.extend(self._generate_advisories_from_conditions(region, cond))
 
         self._last_refresh = datetime.now(timezone.utc)
 

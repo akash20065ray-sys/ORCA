@@ -35,16 +35,16 @@ class OpenMeteoMarineConnector(BaseDataConnector):
         marine_params = {
             "latitude": latitude,
             "longitude": longitude,
-            "hourly": "wave_height,wave_direction,wave_period,wind_wave_height,swell_wave_height,swell_wave_period",
-            "current": "wave_height,wave_direction,wave_period,wind_wave_height,swell_wave_height",
+            "hourly": "wave_height,wave_direction,wave_period,wind_wave_height,swell_wave_height,swell_wave_period,sea_level_height_msl",
+            "current": "wave_height,wave_direction,wave_period,wind_wave_height,swell_wave_height,sea_level_height_msl,ocean_current_velocity,ocean_current_direction",
             "timezone": "auto"
         }
         
         weather_params = {
             "latitude": latitude,
             "longitude": longitude,
-            "current": "temperature_2m,wind_speed_10m,wind_direction_10m,wind_gusts_10m,surface_pressure,weather_code",
-            "hourly": "temperature_2m,wind_speed_10m,wind_direction_10m,wind_gusts_10m,surface_pressure,weather_code",
+            "current": "temperature_2m,wind_speed_10m,wind_direction_10m,wind_gusts_10m,surface_pressure,visibility,weather_code",
+            "hourly": "temperature_2m,wind_speed_10m,wind_direction_10m,wind_gusts_10m,surface_pressure,visibility,weather_code",
             "timezone": "auto"
         }
 
@@ -91,6 +91,8 @@ class OpenMeteoMarineConnector(BaseDataConnector):
         wave_period = round(float(curr_m.get("wave_period") or 6.8), 1)
         wind_dir = curr_w.get("wind_direction_10m", 120)
         pressure = curr_w.get("surface_pressure", 1011.5)
+        temp_c = curr_w.get("temperature_2m")
+        vis_m = curr_w.get("visibility")
         weather_code = curr_w.get("weather_code", 1)
 
         weather_desc = self._decode_wmo_weather(weather_code)
@@ -155,6 +157,19 @@ class OpenMeteoMarineConnector(BaseDataConnector):
             weather_codes = [weather_code for _ in range(24)]
             wind_dirs = [(wind_dir + i * 2) % 360 for i in range(24)]
             pressures = [round(pressure + 0.5 * math.cos(i * 0.25), 1) for i in range(24)]
+
+        # Compute 6h barometric pressure tendency
+        pressure_trend = "Steady"
+        if len(pressures) >= 4 and pressures[0] is not None:
+            future_p = next((float(p) for p in pressures[3:7] if p is not None), None)
+            if future_p is not None:
+                p_delta = future_p - float(pressures[0])
+                if p_delta <= -1.5:
+                    pressure_trend = f"Falling ({p_delta:+.1f} hPa / 6h)"
+                elif p_delta >= 1.5:
+                    pressure_trend = f"Rising ({p_delta:+.1f} hPa / 6h)"
+                else:
+                    pressure_trend = f"Steady ({p_delta:+.1f} hPa / 6h)"
 
         cardinals = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"]
 
@@ -243,6 +258,7 @@ class OpenMeteoMarineConnector(BaseDataConnector):
             "quality": QualityFlag.VALIDATED if is_live else QualityFlag.INTERPOLATED,
             "data_age_hours": 0.2 if is_live else 1.5,
             "current": {
+                "temperature_c": round(float(temp_c), 1) if temp_c is not None else None,
                 "wave_height_m": wave_height,
                 "swell_wave_height_m": swell_height,
                 "wave_period_s": wave_period,
@@ -251,8 +267,18 @@ class OpenMeteoMarineConnector(BaseDataConnector):
                 "wind_gusts_kts": wind_gusts_kts,
                 "wind_direction_deg": wind_dir,
                 "surface_pressure_hpa": pressure,
+                "pressure_trend": pressure_trend,
+                "visibility_nm": round(float(vis_m) / 1852.0, 1) if vis_m is not None else None,
+                "visibility_km": round(float(vis_m) / 1000.0, 1) if vis_m is not None else None,
+                "sea_level_height_msl": curr_m.get("sea_level_height_msl"),
+                "ocean_current_velocity_kmh": curr_m.get("ocean_current_velocity"),
+                "ocean_current_direction_deg": curr_m.get("ocean_current_direction"),
                 "weather_condition": weather_desc,
                 "weather_code": weather_code
+            },
+            "sea_level_hourly": {
+                "times": hourly_m.get("time", [])[:48],
+                "heights_msl": hourly_m.get("sea_level_height_msl", [])[:48],
             },
             "timeline": timeline
         }
@@ -295,11 +321,14 @@ class OpenMeteoMarineConnector(BaseDataConnector):
                 "wind_direction_10m": 135,
                 "wind_gusts_10m": round(wind_kmh * 1.35, 1),
                 "surface_pressure": 1012.0,
+                "visibility": 15742,
                 "weather_code": 1
             },
             "hourly": {
                 "time": times_list,
-                "wind_speed_10m": [round(wind_kmh + 2.0 * math.cos(i * 0.3), 1) for i in range(24)]
+                "wind_speed_10m": [round(wind_kmh + 2.0 * math.cos(i * 0.3), 1) for i in range(24)],
+                "surface_pressure": [1012.0 for _ in range(24)],
+                "visibility": [15742 for _ in range(24)]
             }
         }
         return marine_mock, weather_mock
