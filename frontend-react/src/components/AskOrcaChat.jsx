@@ -50,6 +50,17 @@ const VERNACULAR_LANGUAGES = [
   { code: 'as', label: 'Assamese', native: 'অসমীয়া', speechLang: 'as-IN' },
   { code: 'ur', label: 'Urdu', native: 'اردو', speechLang: 'ur-IN' },
   { code: 'sa', label: 'Sanskrit', native: 'संस्कृतम्', speechLang: 'sa-IN' },
+  { code: 'bho', label: 'Bhojpuri', native: 'भोजपुरी', speechLang: 'hi-IN' },
+  { code: 'mai', label: 'Maithili', native: 'मैथिली', speechLang: 'hi-IN' },
+  { code: 'ne', label: 'Nepali', native: 'नेपाली', speechLang: 'ne-NP' },
+  { code: 'tcy', label: 'Tulu', native: 'ತುಳು', speechLang: 'kn-IN' },
+  { code: 'raj', label: 'Rajasthani', native: 'राजस्थानी', speechLang: 'hi-IN' },
+  { code: 'doi', label: 'Dogri', native: 'डोगरी', speechLang: 'hi-IN' },
+  { code: 'mni', label: 'Manipuri', native: 'ꯃꯩꯇꯩꯂꯣꯟ', speechLang: 'en-IN' },
+  { code: 'sat', label: 'Santali', native: 'ᱥᱟᱱᱛᱟᱲᱤ', speechLang: 'en-IN' },
+  { code: 'ks', label: 'Kashmiri', native: 'कॉशुर / کٲشُر', speechLang: 'ur-IN' },
+  { code: 'sd', label: 'Sindhi', native: 'سنڌي', speechLang: 'ur-IN' },
+  { code: 'hinglish', label: 'Hinglish', native: 'Hinglish', speechLang: 'en-IN' },
   { code: 'si', label: 'Sinhala', native: 'සිංහල', speechLang: 'si-LK' },
   { code: 'ar', label: 'Arabic', native: 'العربية', speechLang: 'ar-SA' },
   { code: 'fr', label: 'French', native: 'Français', speechLang: 'fr-FR' },
@@ -290,10 +301,14 @@ export default function AskOrcaChat({
 
   // Voice State
   const [isListening, setIsListening] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
   const [speakingMsgId, setSpeakingMsgId] = useState(null);
 
   const messagesEndRef = useRef(null);
   const recognitionRef = useRef(null);
+  const mediaRecorderRef = useRef(null);
+  const mediaStreamRef = useRef(null);
+  const audioChunksRef = useRef([]);
   const speechKeepaliveRef = useRef(null);
 
   // Cleanup speech synthesis on unmount
@@ -323,12 +338,22 @@ export default function AskOrcaChat({
     return currentSession ? currentSession.messages : [];
   }, [currentSession]);
 
-  // Initialize Speech Recognition
+  // Initialize Speech Recognition & Audio Recorder Cleanup
   useEffect(() => {
     return () => {
       if (recognitionRef.current) {
         try {
           recognitionRef.current.stop();
+        } catch (_) { }
+      }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch (_) { }
+      }
+      if (mediaStreamRef.current) {
+        try {
+          mediaStreamRef.current.getTracks().forEach((tr) => tr.stop());
         } catch (_) { }
       }
     };
@@ -342,100 +367,185 @@ export default function AskOrcaChat({
     scrollToBottom();
   }, [messages, isLoading]);
 
-  // Voice Input Toggle (Strict Regional Language-Locked Dictation)
-  const toggleListening = () => {
+  // Voice Input Toggle: Auto-detect spoken language directly in native script via Gemini audio,
+  // with browser SpeechRecognition fallback if microphone stream capture is unavailable.
+  const startWebSpeechFallback = () => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      const activeSuggestionLang = (selectedLang && selectedLang !== 'auto') ? selectedLang : (currentLang || 'en');
+      const activeSuggestionLang = (selectedLang && selectedLang !== 'auto') ? selectedLang : 'en';
       const sampleQueries = REGIONAL_SUGGESTIONS[activeSuggestionLang] || REGIONAL_SUGGESTIONS.en;
       setInputQuery(sampleQueries[0]);
       return;
     }
 
+    const langMap = {
+      auto: 'hi-IN',
+      en: 'en-IN',
+      mr: 'mr-IN',
+      hi: 'hi-IN',
+      ta: 'ta-IN',
+      ml: 'ml-IN',
+      te: 'te-IN',
+      bn: 'bn-IN',
+      gu: 'gu-IN',
+      kn: 'kn-IN',
+      or: 'or-IN',
+      kok: 'mr-IN',
+      pa: 'pa-IN',
+      as: 'as-IN',
+      ur: 'ur-IN',
+      sa: 'sa-IN',
+      bho: 'hi-IN',
+      mai: 'hi-IN',
+      ne: 'ne-NP',
+      tcy: 'kn-IN',
+      raj: 'hi-IN',
+      doi: 'hi-IN',
+      si: 'si-LK',
+      ar: 'ar-SA',
+      fr: 'fr-FR',
+      pt: 'pt-PT',
+    };
+
+    const targetSpeechLang = langMap[selectedLang || 'auto'] || 'hi-IN';
+    const recog = new SpeechRecognition();
+    recog.continuous = false;
+    recog.interimResults = true;
+    recog.lang = targetSpeechLang;
+
+    recog.onstart = () => setIsListening(true);
+    recog.onaudiostart = () => setIsListening(true);
+    recog.onsoundstart = () => setIsListening(true);
+    recog.onspeechstart = () => setIsListening(true);
+
+    recog.onresult = (event) => {
+      let transcript = '';
+      for (let i = 0; i < event.results.length; i++) {
+        transcript += event.results[i][0].transcript;
+      }
+      setInputQuery(transcript);
+    };
+
+    recog.onerror = (e) => {
+      console.warn('SpeechRecognition error:', e);
+      setIsListening(false);
+    };
+
+    recog.onend = () => {
+      setIsListening(false);
+    };
+
+    recognitionRef.current = recog;
+    recog.start();
+    setIsListening(true);
+  };
+
+  const toggleListening = async () => {
+    if (isTranscribing) return;
+
     if (isListening) {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch (_) { }
+      }
       if (recognitionRef.current) {
         try {
           recognitionRef.current.stop();
         } catch (_) { }
       }
       setIsListening(false);
-    } else {
+      return;
+    }
+
+    // Cancel active speech synthesis so audio playback does not interfere with mic
+    if (window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
+    if (speechKeepaliveRef.current) {
+      clearInterval(speechKeepaliveRef.current);
+      speechKeepaliveRef.current = null;
+    }
+    setSpeakingMsgId(null);
+
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia && typeof window.MediaRecorder !== 'undefined') {
       try {
-        // Cancel active speech synthesis so audio playback does not interfere with mic
-        if (window.speechSynthesis) {
-          window.speechSynthesis.cancel();
-        }
-        if (speechKeepaliveRef.current) {
-          clearInterval(speechKeepaliveRef.current);
-          speechKeepaliveRef.current = null;
-        }
-        setSpeakingMsgId(null);
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        mediaStreamRef.current = stream;
+        audioChunksRef.current = [];
 
-        const langMap = {
-          auto: 'en-IN',
-          en: 'en-IN',
-          mr: 'mr-IN',
-          hi: 'hi-IN',
-          ta: 'ta-IN',
-          ml: 'ml-IN',
-          te: 'te-IN',
-          bn: 'bn-IN',
-          gu: 'gu-IN',
-          kn: 'kn-IN',
-          or: 'or-IN',
-          kok: 'mr-IN',
-          pa: 'pa-IN',
-          as: 'as-IN',
-          ur: 'ur-IN',
-          sa: 'sa-IN',
-          si: 'si-LK',
-          ar: 'ar-SA',
-          fr: 'fr-FR',
-          pt: 'pt-PT'
-        };
+        const preferredMime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+          ? 'audio/webm;codecs=opus'
+          : MediaRecorder.isTypeSupported('audio/webm')
+            ? 'audio/webm'
+            : '';
+        const recorder = preferredMime ? new MediaRecorder(stream, { mimeType: preferredMime }) : new MediaRecorder(stream);
 
-        const activeLangCode = (selectedLang && selectedLang !== 'auto')
-          ? selectedLang
-          : (currentLang || 'en');
-        const targetSpeechLang = langMap[activeLangCode] || 'en-IN';
-        const recog = new SpeechRecognition();
-        recog.continuous = false;
-        recog.interimResults = true;
-        recog.lang = targetSpeechLang;
-
-        recog.onstart = () => setIsListening(true);
-        recog.onaudiostart = () => setIsListening(true);
-        recog.onsoundstart = () => setIsListening(true);
-        recog.onspeechstart = () => setIsListening(true);
-
-        recog.onresult = (event) => {
-          let transcript = '';
-          for (let i = 0; i < event.results.length; i++) {
-            transcript += event.results[i][0].transcript;
-          }
-          setInputQuery(transcript);
-          const detected = detectScriptLanguage(transcript);
-          if (detected && selectedLang === 'auto' && detected !== currentLang) {
-            setGlobalLang(detected);
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) {
+            audioChunksRef.current.push(ev.data);
           }
         };
 
-        recog.onerror = (e) => {
-          console.warn('SpeechRecognition error:', e);
-          setIsListening(false);
+        recorder.onstop = async () => {
+          try {
+            stream.getTracks().forEach((tr) => tr.stop());
+          } catch (_) { }
+          mediaStreamRef.current = null;
+
+          const chunks = audioChunksRef.current;
+          audioChunksRef.current = [];
+          if (!chunks || chunks.length === 0) return;
+
+          const mime = recorder.mimeType || 'audio/webm';
+          const blob = new Blob(chunks, { type: mime });
+          setIsTranscribing(true);
+
+          try {
+            const dataUrl = await new Promise((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onloadend = () => resolve(reader.result);
+              reader.onerror = reject;
+              reader.readAsDataURL(blob);
+            });
+
+            const res = await fetch('/api/chat/transcribe', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                audio_base64: dataUrl,
+                mime_type: mime,
+                language: selectedLang || 'auto',
+              }),
+            });
+
+            if (res.ok) {
+              const data = await res.json();
+              if (data.transcript && data.transcript.trim()) {
+                setInputQuery((prev) => (prev && prev.trim() ? `${prev.trim()} ${data.transcript.trim()}` : data.transcript.trim()));
+              }
+            }
+          } catch (err) {
+            console.warn('Multilingual voice transcription failed:', err);
+          } finally {
+            setIsTranscribing(false);
+          }
         };
 
-        recog.onend = () => {
-          setIsListening(false);
-        };
-
-        recognitionRef.current = recog;
-        recog.start();
+        mediaRecorderRef.current = recorder;
+        recorder.start(250);
         setIsListening(true);
+        return;
       } catch (err) {
-        console.warn('Unable to start speech recognition:', err);
-        setIsListening(false);
+        console.warn('MediaRecorder mic unavailable, falling back to Web Speech API:', err);
       }
+    }
+
+    try {
+      startWebSpeechFallback();
+    } catch (err) {
+      console.warn('Unable to start speech recognition:', err);
+      setIsListening(false);
     }
   };
 
@@ -682,30 +792,33 @@ export default function AskOrcaChat({
     const activeLon = matchedPort?.lon ?? selectedMapTarget?.lon ?? shipLocation?.lon ?? 76.2425;
     const activeName = matchedPort?.name ?? (selectedMapTarget ? `Selected Map Point (${activeLat.toFixed(3)}°N, ${activeLon.toFixed(3)}°E)` : (shipLocation?.name ?? 'Cochin Port (Kochi)'));
 
-    // Immediate Real-Time Map Actions on Query Dispatch
+    // Immediate Real-Time Map Actions on Query Dispatch (silent background sync)
     if (onMapAction) {
       if (matchedPort) {
         onMapAction({
           type: 'flyto',
-          data: { lat: matchedPort.lat, lon: matchedPort.lon, zoom: matchedPort.zoom },
+          focusMap: false,
+          data: { lat: matchedPort.lat, lon: matchedPort.lon, zoom: matchedPort.zoom, title: matchedPort.name },
         });
       } else if (selectedMapTarget) {
         onMapAction({
           type: 'flyto',
-          data: { lat: selectedMapTarget.lat, lon: selectedMapTarget.lon, zoom: 10 },
+          focusMap: false,
+          data: { lat: selectedMapTarget.lat, lon: selectedMapTarget.lon, zoom: 10, title: 'Selected Map Coordinates' },
         });
       }
 
-      const isPfz = /pfz|fish|fishing|tuna|mackerel|sardine|catch|chlorophyll|hotspot|मछली|टूना|मीन|சூரை|മീൻ|ചൂര|చేపలు|మాছ|માછલી|मासे|ಮೀನು/i.test(query);
+      const isPfz = /pfz|fish|fishing|tuna|mackerel|sardine|catch|chlorophyll|hotspot|मछली|टूना|मीन|சூரை|മീൻ|ചൂര|చేపలు|মাছ|માછલી|मासे|ಮೀನು/i.test(query);
       const isRoute = /route|navigate|navigation|waypoint|from .* to|मार्ग|வழி|റൂട്ട്|మార్గం|পথ|રૂટ/i.test(query);
       const isNegativeWave = /mat dikhao|nahin dekhna|nahi dekhna|not show|don'?t show/i.test(query);
 
       if (isRoute) {
-        onMapAction({ type: 'weather', mode: 'none' });
-      } else if (isPfz) {
-        onMapAction({ type: 'weather', mode: 'none' });
+        onMapAction({ type: 'weather', mode: 'none', focusMap: false });
+      } else if (isPfz && (matchedPort || selectedMapTarget)) {
+        onMapAction({ type: 'weather', mode: 'none', focusMap: false });
         onMapAction({
           type: 'pfz',
+          focusMap: false,
           data: {
             latitude: activeLat,
             longitude: activeLon,
@@ -717,31 +830,20 @@ export default function AskOrcaChat({
           }
         });
       } else if (/wave|swell|sea state/i.test(query) && !isNegativeWave) {
-        onMapAction({ type: 'weather', mode: 'waves' });
+        onMapAction({ type: 'weather', mode: 'waves', focusMap: false });
       } else if (/current|drift/i.test(query)) {
-        onMapAction({ type: 'weather', mode: 'currents' });
+        onMapAction({ type: 'weather', mode: 'currents', focusMap: false });
       } else if (/wind|gust|cyclone|squall|monsoon/i.test(query)) {
-        onMapAction({ type: 'weather', mode: 'wind' });
+        onMapAction({ type: 'weather', mode: 'wind', focusMap: false });
       }
     }
-
-    const activeLang = (selectedLang && selectedLang !== 'auto')
-      ? selectedLang
-      : (currentLang || 'en');
 
     const detectedQueryLang = detectScriptLanguage(query);
-    const resolvedLang = (selectedLang && selectedLang !== 'auto')
-      ? selectedLang
-      : (detectedQueryLang || activeLang || 'en');
+    const isAutoMode = !selectedLang || selectedLang === 'auto';
+    const langToSend = isAutoMode ? 'auto' : selectedLang;
+    const resolvedLang = isAutoMode ? (detectedQueryLang || 'auto') : selectedLang;
 
-    // If query is in Latin script and active language is a native language, translate query text so user message bubble shows in that native language
-    let displayQuery = query;
-    if (!detectedQueryLang && resolvedLang && resolvedLang !== 'en') {
-      const trans = translateDeepText(query, resolvedLang);
-      if (trans && trans !== query) {
-        displayQuery = trans;
-      }
-    }
+    const displayQuery = query;
 
     const timeString = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const userMsg = {
@@ -749,7 +851,7 @@ export default function AskOrcaChat({
       sender: 'user',
       text: displayQuery,
       timestamp: timeString,
-      language: resolvedLang,
+      language: resolvedLang === 'auto' ? 'en' : resolvedLang,
       attachment: currentAttachment,
     };
 
@@ -806,11 +908,6 @@ export default function AskOrcaChat({
         content: m.text,
       }));
 
-      if (detectedQueryLang && selectedLang === 'auto' && detectedQueryLang !== currentLang) {
-        setGlobalLang(detectedQueryLang);
-      }
-      const langToSend = resolvedLang;
-
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -831,97 +928,81 @@ export default function AskOrcaChat({
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
       const data = await res.json();
-      let responseText = data.synthesized_response || 'Ocean intelligence report generated.';
+      const responseText = data.synthesized_response || 'Ocean intelligence report generated.';
       const effectiveLanguage = (data.detected_language && data.detected_language !== 'auto')
         ? data.detected_language
-        : (detectedQueryLang || resolvedLang || (selectedLang !== 'auto' ? selectedLang : currentLang) || 'en');
+        : (detectedQueryLang || (isAutoMode ? 'en' : selectedLang));
 
-      // Guarantee 100% native language synthesis in the chatbot answer:
-      if (effectiveLanguage && effectiveLanguage !== 'en') {
-        const localized = translateDeepText(responseText, effectiveLanguage);
-        if (localized) {
-          responseText = localized;
-        }
-      }
-
-      // ONLY sync global language if in auto mode AND user explicitly sent a query in that regional script
-      if (selectedLang === 'auto' && detectedQueryLang && detectedQueryLang !== currentLang) {
-        setGlobalLang(detectedQueryLang);
-      }
-
-      // Real-Time Autonomous Map Synchronization on Intelligence Response:
+      // Real-Time Autonomous Map Synchronization on Intelligence Response (Backend map_action + fallback heuristics):
       if (onMapAction) {
-        const isPfzQuery = data.intent === 'potential_fishing_zone' ||
-          data.intent === 'chlorophyll_sst_correlation' ||
-          /pfz|fish|tuna|mackerel|sardine|catch|chlorophyll|hotspot|मछली|टूना|மீன்|சூரை|മീൻ|ചൂര|చేపలు|మాছ|માછલી|मासे|ಮೀನು/i.test(query);
+        const mapAction = data.map_action || {};
+        const advisories = data.pfz_advisories && data.pfz_advisories.length > 0 ? data.pfz_advisories : null;
+        const chosenRoute = data.routes && data.routes.length > 0
+          ? (data.routes.find((r) => r.safety_score >= 90) || data.routes[0])
+          : null;
 
-        const isRouteQuery = data.intent === 'marine_routing' ||
-          /route|navigate|navigation|waypoint|from .* to|मार्ग|வழி|റൂട്ട്|మార్గం|পথ|રૂટ/i.test(query);
-
-        const isWeatherQuery = data.intent === 'ocean_condition_telemetry' ||
-          data.intent === 'weather_inquiry' ||
-          /wave|swell|sea state|wind|gust|लहर|तरंग|मौसम|அலை|வானிலை|തിര|കാലാവസ്ഥ|అలలు|వాతావరణం|ঢেউ|હવામાન|लाटा/i.test(query);
-
-        if (isPfzQuery) {
-          const advisories = data.pfz_advisories && data.pfz_advisories.length > 0 ? data.pfz_advisories : null;
-          const targetPfz = advisories ? advisories[0] : {
-            latitude: data.target_coordinates?.latitude || activeLat,
-            longitude: data.target_coordinates?.longitude || activeLon,
-            origin_lat: activeLat,
-            origin_lon: activeLon,
-            origin_name: activeName,
-            name: `${data.target_location || activeName} PFZ Hotspot`,
-            landing_center: data.target_location || activeName,
-            species: 'Yellowfin Tuna, Mackerel, Sardine',
-            confidence: '92%'
-          };
-          onMapAction({ type: 'weather', mode: 'none' });
+        if (data.map_action) {
           onMapAction({
-            type: 'pfz',
-            data: targetPfz,
-            allZones: advisories || [targetPfz],
-          });
-        } else if (isRouteQuery) {
-          onMapAction({ type: 'weather', mode: 'none' });
-          if (data.routes && data.routes.length > 0) {
-            const chosenRoute = data.routes.find((r) => r.safety_score >= 90) || data.routes[0];
-            onMapAction({ type: 'route', data: chosenRoute });
-          }
-        } else if (data.intent === 'port_inquiry' || data.intent === 'display_port_information') {
-          if (data.target_coordinates?.latitude && data.target_coordinates?.longitude) {
-            onMapAction({
-              type: 'flyto',
-              data: {
-                lat: data.target_coordinates.latitude,
-                lon: data.target_coordinates.longitude,
-                zoom: 10,
-                title: data.target_location || 'Maritime Coastal Port Network',
-              },
-            });
-          }
-        } else if (isWeatherQuery) {
-          onMapAction({ type: 'weather', mode: /wind|gust/i.test(query) ? 'wind' : 'waves' });
-          if (data.target_coordinates?.latitude && data.target_coordinates?.longitude) {
-            onMapAction({
-              type: 'flyto',
-              data: {
-                lat: data.target_coordinates.latitude,
-                lon: data.target_coordinates.longitude,
-                zoom: 10,
-                title: data.target_location || 'Weather Telemetry Target',
-              },
-            });
-          }
-        } else if (data.target_coordinates && data.target_coordinates.latitude && data.target_coordinates.longitude && data.intent !== 'greeting' && data.intent !== 'out_of_domain') {
-          onMapAction({
-            type: 'flyto',
+            type: 'sync',
+            focusMap: false,
             data: {
-              lat: data.target_coordinates.latitude,
-              lon: data.target_coordinates.longitude,
-              zoom: 11,
-              title: data.target_location || 'ORCA Intelligence Target',
+              fly_to: mapAction.fly_to || null,
+              windy_mode: mapAction.windy_mode,
+              layers: mapAction.layers || {},
+              route: chosenRoute,
+              pfz: advisories ? advisories[0] : null,
+              allZones: advisories,
             },
           });
+        } else {
+          const isPfzQuery = data.intent === 'potential_fishing_zone' ||
+            data.intent === 'chlorophyll_sst_correlation' ||
+            /pfz|fish|tuna|mackerel|sardine|catch|chlorophyll|hotspot|मछली|टूना|மீன்|சூரை|മീൻ|ചൂര|చేపలు|মাছ|માછલી|मासे|ಮೀನು/i.test(query);
+
+          const isRouteQuery = data.intent === 'marine_routing' ||
+            /route|navigate|navigation|waypoint|from .* to|मार्ग|வழி|റൂട്ട്|మార్గం|পথ|રૂટ/i.test(query);
+
+          const isWeatherQuery = data.intent === 'ocean_condition_telemetry' ||
+            data.intent === 'weather_inquiry' ||
+            /wave|swell|sea state|wind|gust|लहर|तरंग|मौसम|அலை|வானிலை|തിര|കാലാവസ്ഥ|అలలు|వాతావరణం|ঢেউ|હવામાન|लाटा/i.test(query);
+
+          if (isPfzQuery) {
+            const targetPfz = advisories ? advisories[0] : {
+              latitude: data.target_coordinates?.latitude || activeLat,
+              longitude: data.target_coordinates?.longitude || activeLon,
+              origin_lat: activeLat,
+              origin_lon: activeLon,
+              origin_name: activeName,
+              name: `${data.target_location || activeName} PFZ Hotspot`,
+              landing_center: data.target_location || activeName,
+              species: 'Yellowfin Tuna, Mackerel, Sardine',
+              confidence: '92%'
+            };
+            onMapAction({
+              type: 'sync',
+              focusMap: false,
+              data: { windy_mode: 'none', pfz: targetPfz, allZones: advisories || [targetPfz], fly_to: { lat: targetPfz.latitude, lon: targetPfz.longitude, zoom: 10, title: targetPfz.name } }
+            });
+          } else if (isRouteQuery && chosenRoute) {
+            onMapAction({ type: 'sync', focusMap: false, data: { windy_mode: 'none', route: chosenRoute } });
+          } else if (isWeatherQuery && data.target_coordinates?.latitude && data.target_coordinates?.longitude) {
+            onMapAction({
+              type: 'sync',
+              focusMap: false,
+              data: {
+                windy_mode: /wind|gust/i.test(query) ? 'wind' : 'waves',
+                fly_to: { lat: data.target_coordinates.latitude, lon: data.target_coordinates.longitude, zoom: 10, title: data.target_location || 'Weather Telemetry Target' }
+              }
+            });
+          } else if (data.target_coordinates?.latitude && data.target_coordinates?.longitude && data.intent !== 'greeting' && data.intent !== 'out_of_domain') {
+            onMapAction({
+              type: 'sync',
+              focusMap: false,
+              data: {
+                fly_to: { lat: data.target_coordinates.latitude, lon: data.target_coordinates.longitude, zoom: 10, title: data.target_location || 'ORCA Intelligence Target' }
+              }
+            });
+          }
         }
       }
 
@@ -939,8 +1020,10 @@ export default function AskOrcaChat({
         query: query,
         intent: data.intent,
         execution_trace: data.execution_trace || [],
+        grounding_audit: data.grounding_audit || null,
         target_location: data.target_location,
         target_coordinates: data.target_coordinates,
+        map_action: data.map_action || null,
         language: effectiveLanguage,
         attachment_metadata: data.attachment_metadata,
       };
@@ -1289,21 +1372,49 @@ export default function AskOrcaChat({
         {/* Messages Scroll Area */}
         <div className="chat-scroll-area">
           {messages.length === 0 ? (
-            <div className="chat-empty-interactive">
-              <div className="empty-copilot-badge">
-                <div className="empty-ai-icon-wrap">
-                  <Bot size={28} className="empty-sparkle-icon" />
+            <div className="chat-empty-interactive" style={{ maxWidth: '680px', margin: '0 auto', padding: '40px 16px' }}>
+              <div className="empty-copilot-badge" style={{ background: 'transparent', border: 'none', boxShadow: 'none' }}>
+                <div className="empty-ai-icon-wrap" style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '16px', width: '52px', height: '52px', color: '#0284c7' }}>
+                  <Bot size={26} className="empty-sparkle-icon" />
                 </div>
-                <h4 className="empty-title">
-                  {((selectedLang && selectedLang !== 'auto' ? selectedLang : currentLang) === 'mr') ? 'ORCA सागरी गुप्तवार्ता सहाय्यक' : ((selectedLang && selectedLang !== 'auto' ? selectedLang : currentLang) === 'hi') ? 'ORCA स्वायत्त समुद्री एआई सहायक' : 'ORCA Autonomous Marine AI Copilot'}
+                <h4 className="empty-title" style={{ fontSize: '1.35rem', fontWeight: '700', color: '#0f172a', marginTop: '14px' }}>
+                  {((selectedLang && selectedLang !== 'auto' ? selectedLang : currentLang) === 'mr') ? 'ORCA सागरी गुप्तवार्ता सहाय्यक' : ((selectedLang && selectedLang !== 'auto' ? selectedLang : currentLang) === 'hi') ? 'ORCA स्वायत्त समुद्री एआई सहायक' : 'What can I help you navigate today?'}
                 </h4>
-                <p className="empty-desc">
+                <p className="empty-desc" style={{ color: '#64748b', fontSize: '0.9rem', maxWidth: '520px', margin: '6px auto 22px auto' }}>
                   {((selectedLang && selectedLang !== 'auto' ? selectedLang : currentLang) === 'mr')
                     ? 'लाटा, हवामान, संभाव्य मासेमारी क्षेत्र (PFZ), बंदर धोक्याचे संकेत आणि सागरी सुरक्षेबद्दल कोणताही प्रश्न विचारा.'
                     : ((selectedLang && selectedLang !== 'auto' ? selectedLang : currentLang) === 'hi')
                       ? 'लहरें, मौसम, संभावित मत्स्य क्षेत्र (PFZ), बंदरगाह चेतावनी संकेत और समुद्री सुरक्षा पर कोई भी प्रश्न पूछें।'
-                      : 'Real-time multi-agent decision support for wave states, PFZ hotspots, port danger signals, and vessel collision avoidance.'}
+                      : 'Ask any maritime weather, PFZ hotspot, vessel routing, ocean science, or port safety question in English or regional languages.'}
                 </p>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px', width: '100%', textAlign: 'left' }}>
+                  {[
+                    { title: 'Sea Safety Check', prompt: 'Is it safe for artisanal boats to sail off Kochi today?' },
+                    { title: 'Optimal Sea Route', prompt: 'Plan the safest sea route from Mumbai to Goa with fuel estimate' },
+                    { title: 'Fishing Zones (PFZ)', prompt: 'Show live Chlorophyll & SST tuna PFZ zones near Chennai' },
+                    { title: 'Regional Voice Query', prompt: 'कोच्चि में आज समुद्र की लहरें और मौसम कैसा है?' },
+                  ].map((chip) => (
+                    <button
+                      key={chip.title}
+                      type="button"
+                      onClick={() => handleSend(chip.prompt)}
+                      style={{
+                        background: '#ffffff',
+                        border: '1px solid #e2e8f0',
+                        borderRadius: '12px',
+                        padding: '12px 14px',
+                        textAlign: 'left',
+                        cursor: 'pointer',
+                        transition: 'all 0.15s ease',
+                        boxShadow: '0 1px 2px rgba(15, 23, 42, 0.04)',
+                      }}
+                    >
+                      <div style={{ fontSize: '12px', fontWeight: '700', color: '#0284c7', marginBottom: '3px' }}>{chip.title}</div>
+                      <div style={{ fontSize: '12.5px', color: '#334155', lineHeight: '1.35' }}>{chip.prompt}</div>
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
           ) : (
@@ -1393,6 +1504,19 @@ export default function AskOrcaChat({
                                 <Zap size={14} className="trace-zap-icon" />
                                 <span className="trace-label">Collaborative Multi-Agent Trace</span>
                                 <span className="trace-badge">{msg.execution_trace.length} Agents</span>
+                                {msg.grounding_audit && (
+                                  <span
+                                    className="trace-badge"
+                                    style={{
+                                      background: msg.grounding_audit.grounding_score_pct >= 95 ? '#ecfdf5' : '#fffbeb',
+                                      color: msg.grounding_audit.grounding_score_pct >= 95 ? '#047857' : '#b45309',
+                                      border: msg.grounding_audit.grounding_score_pct >= 95 ? '1px solid #a7f3d0' : '1px solid #fde68a',
+                                    }}
+                                    title={`Deterministic Grounding Audit Hash: ${msg.grounding_audit.audit_hash}`}
+                                  >
+                                    Verified {msg.grounding_audit.grounding_score_pct}%
+                                  </span>
+                                )}
                               </div>
                               <div className="trace-bar-right">
                                 <span className="trace-total-ms">
@@ -1858,8 +1982,8 @@ export default function AskOrcaChat({
             </div>
           )}
 
-          {/* Active Listening Voice Visualizer Ribbon */}
-          {isListening && (
+          {/* Active Listening / Transcribing Voice Visualizer Ribbon */}
+          {(isListening || isTranscribing) && (
             <div
               className="voice-visualizer-bar"
               style={{
@@ -1868,44 +1992,52 @@ export default function AskOrcaChat({
                 justifyContent: 'space-between',
                 padding: '6px 14px',
                 marginBottom: '8px',
-                background: 'linear-gradient(90deg, rgba(239, 68, 68, 0.12), rgba(249, 115, 22, 0.12))',
-                border: '1.5px solid rgba(239, 68, 68, 0.4)',
+                background: isTranscribing
+                  ? 'linear-gradient(90deg, rgba(2, 132, 199, 0.10), rgba(14, 165, 233, 0.12))'
+                  : 'linear-gradient(90deg, rgba(239, 68, 68, 0.12), rgba(249, 115, 22, 0.12))',
+                border: isTranscribing
+                  ? '1.5px solid rgba(2, 132, 199, 0.35)'
+                  : '1.5px solid rgba(239, 68, 68, 0.4)',
                 borderRadius: '8px',
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                 <div className="soundwave-anim">
-                  <span className="bar" style={{ background: '#ef4444' }} />
-                  <span className="bar" style={{ background: '#f97316' }} />
-                  <span className="bar" style={{ background: '#ef4444' }} />
-                  <span className="bar" style={{ background: '#f97316' }} />
-                  <span className="bar" style={{ background: '#ef4444' }} />
+                  <span className="bar" style={{ background: isTranscribing ? '#0284c7' : '#ef4444' }} />
+                  <span className="bar" style={{ background: isTranscribing ? '#0ea5e9' : '#f97316' }} />
+                  <span className="bar" style={{ background: isTranscribing ? '#0284c7' : '#ef4444' }} />
+                  <span className="bar" style={{ background: isTranscribing ? '#0ea5e9' : '#f97316' }} />
+                  <span className="bar" style={{ background: isTranscribing ? '#0284c7' : '#ef4444' }} />
                 </div>
-                <span className="listening-label" style={{ color: '#b91c1c', fontWeight: 700, fontSize: '0.84rem' }}>
-                  🎙️ {t('chatListening', 'Listening... speak clearly now')} ({VERNACULAR_LANGUAGES.find((l) => l.code === selectedLang)?.native || selectedLang.toUpperCase()})
+                <span className="listening-label" style={{ color: isTranscribing ? '#0369a1' : '#b91c1c', fontWeight: 700, fontSize: '0.84rem' }}>
+                  {isTranscribing
+                    ? 'Transcribing speech in native script...'
+                    : `🎙️ ${t('chatListening', 'Listening... speak in any language, click Stop when done')} (${VERNACULAR_LANGUAGES.find((l) => l.code === selectedLang)?.native || selectedLang.toUpperCase()})`}
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={toggleListening}
-                style={{
-                  background: '#ef4444',
-                  color: '#ffffff',
-                  border: 'none',
-                  borderRadius: '6px',
-                  padding: '3px 10px',
-                  fontSize: '0.74rem',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '4px',
-                }}
-                title="Stop listening"
-              >
-                <span>Stop</span>
-                <X size={12} />
-              </button>
+              {isListening && (
+                <button
+                  type="button"
+                  onClick={toggleListening}
+                  style={{
+                    background: '#ef4444',
+                    color: '#ffffff',
+                    border: 'none',
+                    borderRadius: '6px',
+                    padding: '3px 10px',
+                    fontSize: '0.74rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                  }}
+                  title="Stop & transcribe"
+                >
+                  <span>Stop &amp; Convert</span>
+                  <X size={12} />
+                </button>
+              )}
             </div>
           )}
 
