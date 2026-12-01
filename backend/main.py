@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse
 
 from backend.config import settings
 from backend.utils.logger import logger
-from backend.api import chat, map, routes, pfz, health, emergency, weather, alerts, safety
+from backend.api import chat, map, routes, pfz, health, emergency, weather, alerts, safety, research
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -49,13 +49,13 @@ app.add_middleware(
 app.include_router(chat.router)
 app.include_router(map.router)
 app.include_router(routes.router)
-app.include_router(routes.router, prefix="/api/route")
 app.include_router(pfz.router)
 app.include_router(health.router)
 app.include_router(emergency.router)
 app.include_router(weather.router)
 app.include_router(alerts.router)
 app.include_router(safety.router)
+app.include_router(research.router)
 
 # Mount Frontend Static & Vite Production Directories
 base_frontend_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "frontend")

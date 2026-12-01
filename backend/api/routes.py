@@ -65,6 +65,7 @@ async def analyze_marine_route(req: RouteRequest):
         raise HTTPException(status_code=400, detail=f"Could not resolve destination location '{dest_query}'.")
 
     eff_speed = req.cruising_speed_knots or req.vessel_speed_knots or 12.0
+    eff_draft = req.vessel_draft_meters or 3.2
 
     routes = route_engine.calculate_marine_routes(
         orig_lat=orig_res["lat"],
@@ -73,7 +74,8 @@ async def analyze_marine_route(req: RouteRequest):
         dest_lon=dest_res["lon"],
         origin_name=orig_res["name"],
         destination_name=dest_res["name"],
-        vessel_speed_knots=eff_speed
+        vessel_speed_knots=eff_speed,
+        vessel_draft_meters=eff_draft,
     )
     return routes
 
@@ -101,5 +103,7 @@ async def calculate_return_voyage(req: RouteRequest):
     return await analyze_marine_route(RouteRequest(
         origin=req.destination or req.destination_harbor,
         destination=req.origin or req.origin_harbor,
-        vessel_speed_knots=req.vessel_speed_knots
+        vessel_speed_knots=req.vessel_speed_knots,
+        cruising_speed_knots=req.cruising_speed_knots,
+        vessel_draft_meters=req.vessel_draft_meters,
     ))
