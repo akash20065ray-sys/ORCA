@@ -169,9 +169,11 @@ export default function RoutePlanner({
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         setRoutes(data);
-        setActiveRouteIndex(data.length > 1 ? 1 : 0); // Default to Bravo (Recommended)
+        const recIdx = data.findIndex((r) => (r.recommendation_verdict || '').startsWith('RECOMMENDED'));
+        const chosenIdx = recIdx >= 0 ? recIdx : (data.length > 1 ? 1 : 0);
+        setActiveRouteIndex(chosenIdx);
         if (onFocusRoute && data && data.length > 0) {
-          onFocusRoute(data.length > 1 ? data[1] : data[0]);
+          onFocusRoute(data[chosenIdx] || data[0]);
         }
       } catch (err) {
         console.error('Route calculation error:', err);
@@ -333,14 +335,36 @@ export default function RoutePlanner({
 
   const currentRoute = routes && routes.length > 0 ? routes[activeRouteIndex] : null;
   const nextWaypoint = currentRoute && currentRoute.waypoints && currentRoute.waypoints.length > 1 ? currentRoute.waypoints[1] : null;
+  const depWaypoint = currentRoute && currentRoute.waypoints && currentRoute.waypoints.length > 0 ? currentRoute.waypoints[0] : null;
 
-  // Real-time environmental calculations at ship coordinates
-  const latF = (originCoords.lat - 8.0) / 12.0;
-  const lonF = (originCoords.lon - 70.0) / 12.0;
-  const shipWind = +(14.0 + 8.0 * Math.sin(latF * 2.5 + lonF * 1.8)).toFixed(1);
-  const shipWindDir = Math.round(230 + 35 * Math.sin(latF * 1.5 - lonF * 1.2));
-  const shipWave = +(0.8 + (shipWind / 30.0) * 1.8 + 0.3 * Math.cos(latF * 3.0)).toFixed(1);
-  const shipSST = +(28.4 + 2.0 * Math.sin(lonF * 1.6) - 0.7 * latF).toFixed(1);
+  // Real-time live Open-Meteo departure telemetry state (synced from weather API & live route physics)
+  const [liveDepWeather, setLiveDepWeather] = useState(null);
+  useEffect(() => {
+    let active = true;
+    fetch(`/api/weather/current?lat=${originCoords.lat.toFixed(4)}&lon=${originCoords.lon.toFixed(4)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((d) => {
+        if (active && d) setLiveDepWeather(d);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [originCoords.lat, originCoords.lon]);
+
+  const shipWind = depWaypoint?.wind_speed_kts ?? liveDepWeather?.current?.wind_speed_kts ?? null;
+  const shipWindDir = depWaypoint?.wind_direction_deg ?? currentRoute?.departure_wind_dir_deg ?? liveDepWeather?.current?.wind_direction_deg ?? null;
+  const shipWave = depWaypoint?.wave_height_m ?? liveDepWeather?.current?.wave_height_m ?? null;
+  const shipSST = currentRoute?.departure_sst_c ?? liveDepWeather?.current?.sea_surface_temperature_c ?? null;
+
+  const seaStateLabel = useMemo(() => {
+    if (shipWave == null) return 'Loading...';
+    const w = Number(shipWave);
+    if (w < 0.1) return 'State 1 · Calm';
+    if (w < 0.5) return 'State 2 · Smooth';
+    if (w < 1.25) return 'State 3 · Slight';
+    if (w < 2.5) return 'State 4 · Moderate';
+    if (w < 4.0) return 'State 5 · Rough';
+    return 'State 6 · Very Rough';
+  }, [shipWave]);
 
   // Direct Download: Download Official Maritime Passage Plan directly to user's Downloads folder (No print/save dialog)
   const handleDownloadPDF = () => {
@@ -396,8 +420,8 @@ export default function RoutePlanner({
         crew_count: sosCrewCount,
         distress_type: sosDistressType,
         target_recipient: sosTargetRecipient,
-        sea_state: 'Moderate Swell 1.4m · Wind 16 kt',
-        description: 'Vessel lost propulsion and drifting offshore. Urgent SAR and nearest vessel intercept requested.'
+        sea_state: nearestContacts?.sea_state_summary || undefined,
+        description: `Vessel reporting ${sosDistressType.replace(/_/g, ' ').toLowerCase()} near ${originCoords?.name || `${targetLat.toFixed(3)}N, ${targetLon.toFixed(3)}E`}. Immediate SAR assistance requested.`
       };
 
       const res = await fetch('/api/emergency/broadcast', {
@@ -708,19 +732,19 @@ export default function RoutePlanner({
                   <div style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: '8px', padding: '12px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#38bdf8', fontSize: '12px', fontWeight: '700', marginBottom: '6px' }}>
                       <Ship size={15} />
-                      <span>Nearest Vessel (AIS)</span>
+                      <span>Nearest Vessel ({nearestContacts?.nearest_ship?.is_simulated_ais ? 'Simulated AIS' : 'AIS'})</span>
                     </div>
                     <div style={{ fontSize: '13px', fontWeight: '700', color: '#ffffff' }}>
-                      {nearestContacts?.nearest_ship?.name || 'ICGS Samar (Coast Guard)'}
+                      {nearestContacts?.nearest_ship?.name || 'Scanning traffic...'}
                     </div>
                     <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '2px' }}>
-                      {nearestContacts?.nearest_ship?.type || 'Fast Patrol Vessel'}
+                      {nearestContacts?.nearest_ship?.type || 'Querying coastal corridor'}
                     </div>
                     <div style={{ marginTop: '6px', fontSize: '11.5px', color: '#f59e0b', fontWeight: '600' }}>
-                      Distance: <strong>{nearestContacts?.nearest_ship?.distance_nm || 3.5} NM</strong> ({nearestContacts?.nearest_ship?.bearing_degrees || 40}° {nearestContacts?.nearest_ship?.bearing_cardinal || 'NE'})
+                      Distance: <strong>{nearestContacts?.nearest_ship?.distance_nm != null ? `${nearestContacts.nearest_ship.distance_nm} NM` : '—'}</strong> ({nearestContacts?.nearest_ship?.bearing_degrees != null ? `${nearestContacts.nearest_ship.bearing_degrees}° ${nearestContacts.nearest_ship.bearing_cardinal}` : '—'})
                     </div>
                     <div style={{ fontSize: '10.5px', color: '#10b981', marginTop: '2px' }}>
-                      Intercept ETA: ~{nearestContacts?.nearest_ship?.intercept_eta_minutes || 9} mins · {nearestContacts?.nearest_ship?.vhf_channel || 'VHF Ch 16 / DSC 70'}
+                      Intercept ETA: ~{nearestContacts?.nearest_ship?.intercept_eta_minutes ?? '—'} mins · {nearestContacts?.nearest_ship?.vhf_channel || 'VHF Ch 16 / DSC 70'}
                     </div>
                   </div>
 
@@ -731,13 +755,13 @@ export default function RoutePlanner({
                       <span>Nearest Coastal Port</span>
                     </div>
                     <div style={{ fontSize: '13px', fontWeight: '700', color: '#ffffff' }}>
-                      {nearestContacts?.nearest_port?.name || 'Cochin Port (Kochi)'}
+                      {nearestContacts?.nearest_port?.name || 'Locating nearest harbor...'}
                     </div>
                     <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '2px' }}>
-                      {nearestContacts?.nearest_port?.state || 'Kerala Coast'}
+                      {nearestContacts?.nearest_port?.state || 'Indian Coastline'}
                     </div>
                     <div style={{ marginTop: '6px', fontSize: '11.5px', color: '#f59e0b', fontWeight: '600' }}>
-                      Distance: <strong>{nearestContacts?.nearest_port?.distance_nm || 1.4} NM</strong> ({nearestContacts?.nearest_port?.bearing_degrees || 76}° {nearestContacts?.nearest_port?.bearing_cardinal || 'ENE'})
+                      Distance: <strong>{nearestContacts?.nearest_port?.distance_nm != null ? `${nearestContacts.nearest_port.distance_nm} NM` : '—'}</strong> ({nearestContacts?.nearest_port?.bearing_degrees != null ? `${nearestContacts.nearest_port.bearing_degrees}° ${nearestContacts.nearest_port.bearing_cardinal}` : '—'})
                     </div>
                     <div style={{ fontSize: '10.5px', color: '#cbd5e1', marginTop: '2px' }}>
                       {nearestContacts?.nearest_port?.vhf_channel || 'VHF Channel 12 / 16 (Port Control)'}
@@ -751,13 +775,13 @@ export default function RoutePlanner({
                       <span>Coast Guard MRCC</span>
                     </div>
                     <div style={{ fontSize: '13px', fontWeight: '700', color: '#ffffff' }}>
-                      {nearestContacts?.nearest_mrcc?.name || 'MRCC Kochi'}
+                      {nearestContacts?.nearest_mrcc?.name || 'Locating nearest MRCC...'}
                     </div>
                     <div style={{ fontSize: '11px', color: '#fca5a5', marginTop: '2px' }}>
-                      Hotline: {nearestContacts?.nearest_mrcc?.contact_phone || '+91-484-2216444'}
+                      Hotline: {nearestContacts?.nearest_mrcc?.contact_phone || '1554 (Toll-Free)'}
                     </div>
                     <div style={{ marginTop: '6px', fontSize: '11.5px', color: '#f59e0b', fontWeight: '600' }}>
-                      Range: <strong>{nearestContacts?.nearest_mrcc?.distance_nm || 1.4} NM</strong> · SAR Fast Craft
+                      Range: <strong>{nearestContacts?.nearest_mrcc?.distance_nm != null ? `${nearestContacts.nearest_mrcc.distance_nm} NM` : '—'}</strong> · SAR Fast Craft
                     </div>
                     <div style={{ fontSize: '10.5px', color: '#cbd5e1', marginTop: '2px' }}>
                       VHF Channel 16 / DSC Ch 70 (2182 kHz)
@@ -876,19 +900,21 @@ export default function RoutePlanner({
         <div className="live-telemetry-pills-row">
           <div className="live-t-pill">
             <span className="pill-lbl">WIND</span>
-            <span className="pill-val">{shipWind} kt · {shipWindDir}°</span>
+            <span className="pill-val">
+              {shipWind != null ? `${shipWind} kt${shipWindDir != null ? ` · ${Math.round(shipWindDir)}°` : ''}` : '—'}
+            </span>
           </div>
           <div className="live-t-pill">
             <span className="pill-lbl">SWELL</span>
-            <span className="pill-val">{shipWave} m</span>
+            <span className="pill-val">{shipWave != null ? `${shipWave} m` : '—'}</span>
           </div>
           <div className="live-t-pill">
             <span className="pill-lbl">SST</span>
-            <span className="pill-val">{shipSST} °C</span>
+            <span className="pill-val">{shipSST != null ? `${shipSST} °C` : '—'}</span>
           </div>
-          <div className="live-t-pill safe">
+          <div className={`live-t-pill ${shipWave != null && shipWave >= 2.5 ? 'warn' : 'safe'}`}>
             <span className="pill-lbl">SEA STATE</span>
-            <span className="pill-val">State 3 · Safe</span>
+            <span className="pill-val">{seaStateLabel}</span>
           </div>
         </div>
       </div>
@@ -1116,7 +1142,7 @@ export default function RoutePlanner({
           <div className="compass-visual-wrap">
             <div
               className="compass-rose-disc"
-              style={{ transform: `rotate(-${nextWaypoint.bearing_degrees || 247}deg)` }}
+              style={{ transform: `rotate(-${Math.round(nextWaypoint.bearing_deg ?? nextWaypoint.bearing_degrees ?? 0)}deg)` }}
             >
               <div className="compass-cardinal n">N</div>
               <div className="compass-cardinal e">E</div>
@@ -1129,19 +1155,19 @@ export default function RoutePlanner({
           <div className="steering-intel-details">
             <div className="steering-headline">
               <span className="bearing-pill">
-                BEARING: {Math.round(nextWaypoint.bearing_degrees || 247)}° True
+                BEARING: {Math.round(nextWaypoint.bearing_deg ?? nextWaypoint.bearing_degrees ?? 0)}° True
               </span>
               <span className="distance-pill">
-                LEG: {nextWaypoint.segment_distance_nm ?? nextWaypoint.leg_distance_nm ?? 28.4} NM
+                LEG: {nextWaypoint.segment_distance_nm ?? nextWaypoint.leg_distance_nm ?? 0} NM
               </span>
             </div>
             <p className="steering-command-text">
-              {nextWaypoint.steer_instruction || `Steer ${Math.round(nextWaypoint.bearing_degrees || 247)}° into TSS Outbound Lane`}
+              {nextWaypoint.steer_instruction || `Steer ${Math.round(nextWaypoint.bearing_deg ?? nextWaypoint.bearing_degrees ?? 0)}° ${nextWaypoint.bearing_cardinal || ''}`}
             </p>
             <div className="steering-sub-tags">
-              <span>Depth Margin: &gt; {vesselDraft + 12}m (Safe)</span>
+              <span>Draft Checked: {vesselDraft}m (Offshore TSS / Shoal Bypass)</span>
               <span>•</span>
-              <span>COLREGS Status: TSS Compliant</span>
+              <span>Clearance: {nextWaypoint.hazard_proximity_km ?? '—'} km to nearest restricted zone</span>
             </div>
           </div>
         </div>
@@ -1152,7 +1178,7 @@ export default function RoutePlanner({
         <div className="route-comparison-section">
           <div className="comparison-tabs">
             {routes.map((r, idx) => {
-              const isRecommended = idx === 1 || r.safety_score > 85;
+              const isRecommended = (r.recommendation_verdict || '').startsWith('RECOMMENDED');
               const isSelected = activeRouteIndex === idx;
               return (
                 <button
@@ -1166,14 +1192,17 @@ export default function RoutePlanner({
                 >
                   <div className="tab-card-top">
                     <span className="route-name-badge">
-                      {idx === 0 ? 'Route Alpha (Direct)' : 'Route Bravo (Recommended)'}
+                      {idx === 0 ? 'Route Alpha (Direct)' : 'Route Bravo (Offshore Bypass)'}
                     </span>
-                    {isRecommended && <span className="rec-pill">Optimal</span>}
+                    {isRecommended && <span className="rec-pill">Recommended</span>}
                   </div>
                   <div className="route-metrics-row">
                     <span><strong>{r.total_distance_nm}</strong> NM</span>
                     <span><strong>{r.estimated_duration_hours}</strong>h</span>
                     <span>Safety: <strong>{r.safety_score}/100</strong></span>
+                    {r.fuel_estimate_liters != null && (
+                      <span><strong>{r.fuel_estimate_liters}</strong>L</span>
+                    )}
                   </div>
                 </button>
               );
@@ -1183,34 +1212,43 @@ export default function RoutePlanner({
           {/* Waypoint Sequence Table */}
           {currentRoute && currentRoute.waypoints && (
             <div className="waypoints-timeline-card">
-              <h4 className="card-title">Waypoints & Steering Trajectory</h4>
+              <h4 className="card-title">Waypoints &amp; Steering Trajectory</h4>
               <div className="waypoints-list">
-                {currentRoute.waypoints.map((wp, i) => (
-                  <div key={i} className="waypoint-row-item">
-                    <div className="wp-order-col">
-                      <div className="wp-dot" />
-                      {i < currentRoute.waypoints.length - 1 && <div className="wp-line" />}
-                    </div>
-                    <div className="wp-content-col">
-                      <div className="wp-title-row">
-                        <strong className="wp-name">WP {i + 1}: {wp.name}</strong>
-                        <span className="wp-coords">
-                          Latitude: {wp.latitude.toFixed(4)}°, Longitude: {wp.longitude.toFixed(4)}°
-                        </span>
+                {currentRoute.waypoints.map((wp, i) => {
+                  const wpBearing = wp.bearing_deg ?? wp.bearing_degrees;
+                  return (
+                    <div key={i} className="waypoint-row-item">
+                      <div className="wp-order-col">
+                        <div className="wp-dot" />
+                        {i < currentRoute.waypoints.length - 1 && <div className="wp-line" />}
                       </div>
-                      {wp.steer_instruction && (
-                        <p className="wp-steer-desc">🧭 {wp.steer_instruction}</p>
-                      )}
-                      <div className="wp-meta-row">
-                        <span>Leg: {wp.segment_distance_nm ?? wp.leg_distance_nm ?? 0} NM</span>
-                        {wp.bearing_degrees && (
-                          <span>Bearing: {Math.round(wp.bearing_degrees)}° True</span>
+                      <div className="wp-content-col">
+                        <div className="wp-title-row">
+                          <strong className="wp-name">WP {i + 1}: {wp.name}</strong>
+                          <span className="wp-coords">
+                            Latitude: {wp.latitude.toFixed(4)}°, Longitude: {wp.longitude.toFixed(4)}°
+                          </span>
+                        </div>
+                        {wp.steer_instruction && (
+                          <p className="wp-steer-desc">🧭 {wp.steer_instruction}</p>
                         )}
-                        <span>Status: Safe Passage</span>
+                        <div className="wp-meta-row">
+                          <span>Leg: {wp.segment_distance_nm ?? wp.leg_distance_nm ?? 0} NM</span>
+                          {wpBearing != null && (
+                            <span>Bearing: {Math.round(wpBearing)}° True</span>
+                          )}
+                          {wp.eta_hours != null && (
+                            <span>ETA: +{wp.eta_hours}h</span>
+                          )}
+                          <span>Wave: {wp.wave_height_m}m · Wind: {wp.wind_speed_kts} kts</span>
+                          <span style={{ color: wp.is_safe ? '#059669' : '#d97706', fontWeight: 600 }}>
+                            {wp.is_safe ? 'Safe Passage' : 'Rough Sea Caution'}
+                          </span>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
