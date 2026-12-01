@@ -43,6 +43,25 @@ class ORCAOrchestrator:
             "geospatial_analysis_agent": geospatial_analysis_agent,
             "response_synthesis_agent": response_synthesis_agent
         }
+        self.recent_research_traces: List[Dict[str, Any]] = []
+
+    def _record_research_trace(self, result: OrchestrationResult) -> None:
+        self.recent_research_traces.append({
+            "query_id": result.query_id,
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "query_text": result.query_text,
+            "intent": result.intent,
+            "target_location": result.target_location,
+            "detected_language": result.detected_language,
+            "processing_time_ms": result.processing_time_ms,
+            "agents_executed": [
+                {"agent_name": s.agent_name, "agent_title": s.agent_title, "duration_ms": s.duration_ms}
+                for s in result.execution_trace
+            ],
+            "grounding_audit": result.grounding_audit,
+        })
+        if len(self.recent_research_traces) > 30:
+            self.recent_research_traces = self.recent_research_traces[-30:]
 
     def process_query(
         self,
@@ -119,8 +138,8 @@ class ORCAOrchestrator:
         selected = plan.get("selected_agents", [])
         intent = plan.get("intent", "general_marine_query")
 
-        # Fast-path for conversational greetings, domain guardrails, project architecture, scientific FAQs & port directory
-        if intent in ["greeting", "out_of_domain", "marine_knowledge", "project_knowledge", "port_inquiry"] and not attachment_data:
+        # Fast-path for pure conversational greetings, out-of-domain, general marine science & project architecture
+        if intent in ["greeting", "out_of_domain", "marine_knowledge", "project_knowledge"] and not attachment_data:
             s_start = time.time()
             synth_res = response_synthesis_agent.synthesize(
                 user_query,
@@ -140,6 +159,7 @@ class ORCAOrchestrator:
                 summary=f"Synthesized authoritative response for {intent} in language: {detected_lang}.",
                 output_preview={"intent": intent, "language": detected_lang}
             ))
+            map_action = self._build_map_action(plan, intent, user_query)
             total_time_ms = round((time.time() - start_time) * 1000, 2)
             result = OrchestrationResult(
                 query_id=query_id,
@@ -158,9 +178,12 @@ class ORCAOrchestrator:
                 active_hazards=None,
                 evidence_citations=[],
                 detected_language=detected_lang,
+                map_action=map_action,
+                grounding_audit=synth_res.get("grounding_audit"),
                 attachment_metadata=None,
                 processing_time_ms=total_time_ms
             )
+            self._record_research_trace(result)
             supabase_db.log_query_audit({
                 "query_id": query_id,
                 "user_query": user_query,
@@ -344,6 +367,15 @@ class ORCAOrchestrator:
         citations_raw = synth_res.get("citations", [])
         citations = [SourceCitation(**c) for c in citations_raw]
 
+        map_action = self._build_map_action(
+            plan=plan,
+            intent=plan.get("intent", "general_marine_query"),
+            user_query=user_query,
+            pfz_advisories=pfz_advisories,
+            routes=routes,
+            hazards=hazards,
+        )
+
         total_time_ms = round((time.time() - start_time) * 1000, 2)
 
         result = OrchestrationResult(
@@ -363,6 +395,8 @@ class ORCAOrchestrator:
             active_hazards=hazards,
             evidence_citations=citations,
             detected_language=detected_lang,
+            map_action=map_action,
+            grounding_audit=synth_res.get("grounding_audit"),
             attachment_metadata={
                 "filename": attachment_data.get("filename"),
                 "file_type": attachment_data.get("file_type"),
@@ -371,6 +405,7 @@ class ORCAOrchestrator:
             } if attachment_data else None,
             processing_time_ms=total_time_ms
         )
+        self._record_research_trace(result)
 
         # Log audit trail
         supabase_db.log_query_audit({
@@ -385,5 +420,109 @@ class ORCAOrchestrator:
 
         logger.info(f"=== [ORCA Pipeline Finished] Total time: {total_time_ms} ms ===")
         return result
+
+    def _build_map_action(
+        self,
+        plan: Dict[str, Any],
+        intent: str,
+        user_query: str,
+        pfz_advisories: Optional[List[PFZAdvisory]] = None,
+        routes: Optional[List[CandidateRoute]] = None,
+        hazards: Optional[List[HazardAdvisory]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Builds a structured Map synchronization payload for the interactive Leaflet + Windy UI."""
+        if intent in ("greeting", "out_of_domain", "project_knowledge"):
+            return None
+
+        generic_locs = {
+            "", "none", "n/a", "indian coastal waters", "orca marine domain",
+            "orca multi-agent architecture", "orca ocean knowledge base", "indian coastal ports network"
+        }
+        map_ctrl = plan.get("map_control") if isinstance(plan.get("map_control"), dict) else {}
+        coords = plan.get("coordinates") or {}
+        lat = coords.get("latitude")
+        lon = coords.get("longitude")
+        target_loc = str(plan.get("target_location") or "")
+        q_low = user_query.lower()
+
+        # Layer toggles
+        valid_layers = {"pfz", "routes", "buoys", "cyclone", "ais", "lighthouses", "tss", "bathymetry", "trenches", "ports", "mpa", "restricted"}
+        layers: Dict[str, bool] = {}
+        for lyr in (map_ctrl.get("enable_layers") or []):
+            if isinstance(lyr, str) and lyr.lower() in valid_layers:
+                layers[lyr.lower()] = True
+
+        if pfz_advisories:
+            layers["pfz"] = True
+        if routes:
+            layers["routes"] = True
+        if intent == "geofencing_and_restricted_zones" or any(k in q_low for k in ["imbl", "restricted", "geofenc", "sanctuary", "mpa", "border"]):
+            layers["restricted"] = True
+            layers["mpa"] = True
+        if intent == "port_inquiry":
+            layers["ports"] = True
+        if any(k in q_low for k in ["cyclone", "storm", "depression"]) or (hazards and any(h.advisory_type == "CYCLONE" for h in hazards)):
+            layers["cyclone"] = True
+        if any(k in q_low for k in ["buoy", "tide", "tides"]):
+            layers["buoys"] = True
+        if any(k in q_low for k in ["bathymetry", "depth", "trench", "seabed"]):
+            layers["bathymetry"] = True
+            layers["trenches"] = True
+        if any(k in q_low for k in ["coral", "reef", "biosphere"]):
+            layers["mpa"] = True
+
+        # Windy particle animation mode
+        windy_mode: Optional[str] = None
+        if routes or pfz_advisories:
+            windy_mode = "none"
+        else:
+            ctrl_mode = map_ctrl.get("windy_mode")
+            if ctrl_mode in ("waves", "wind", "currents", "none"):
+                windy_mode = ctrl_mode
+            elif any(k in q_low for k in ["current", "currents", "drift", "stream"]):
+                windy_mode = "currents"
+            elif any(k in q_low for k in ["wind", "gust", "gale", "cyclone", "storm", "monsoon"]):
+                windy_mode = "wind"
+            elif intent in ("ocean_condition_telemetry", "wave_explanation", "marine_forecast") or any(k in q_low for k in ["wave", "waves", "swell", "sea state"]):
+                windy_mode = "waves"
+
+        # Fly-to target
+        fly_to = None
+        has_named_target = target_loc.lower().strip() not in generic_locs
+        should_pan = bool(map_ctrl.get("should_pan")) or has_named_target or bool(routes) or bool(pfz_advisories)
+        if should_pan and lat is not None and lon is not None and not (intent == "marine_knowledge" and not has_named_target):
+            try:
+                zoom = int(map_ctrl.get("zoom") or (7 if routes else (10 if pfz_advisories or intent == "port_inquiry" else 9)))
+                zoom = max(4, min(13, zoom))
+                fly_to = {
+                    "lat": float(lat),
+                    "lon": float(lon),
+                    "zoom": zoom,
+                    "title": target_loc or "ORCA Intelligence Target"
+                }
+            except (TypeError, ValueError):
+                fly_to = None
+
+        focus_type = None
+        if routes:
+            focus_type = "route"
+        elif pfz_advisories:
+            focus_type = "pfz"
+        elif windy_mode and windy_mode != "none":
+            focus_type = "weather"
+        elif intent == "port_inquiry":
+            focus_type = "port"
+        elif fly_to:
+            focus_type = "location"
+
+        if not fly_to and not layers and not windy_mode:
+            return None
+
+        return {
+            "fly_to": fly_to,
+            "windy_mode": windy_mode,
+            "layers": layers,
+            "focus_type": focus_type
+        }
 
 orca_orchestrator = ORCAOrchestrator()

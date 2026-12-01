@@ -128,11 +128,22 @@ class RouteWaypoint(BaseModel):
     cumulative_distance_nm: float
     wave_height_m: float
     wind_speed_kts: float
+    wind_direction_deg: Optional[float] = None
+    eta_hours: Optional[float] = None
     hazard_proximity_km: float
     is_safe: bool = True
     bearing_deg: Optional[float] = None
+    bearing_degrees: Optional[float] = None
     bearing_cardinal: Optional[str] = None
     steer_instruction: Optional[str] = None
+
+    @model_validator(mode="after")
+    def populate_bearing_aliases(self) -> "RouteWaypoint":
+        if self.bearing_degrees is None and self.bearing_deg is not None:
+            self.bearing_degrees = self.bearing_deg
+        elif self.bearing_deg is None and self.bearing_degrees is not None:
+            self.bearing_deg = self.bearing_degrees
+        return self
 
 class CandidateRoute(BaseModel):
     route_id: str
@@ -150,6 +161,9 @@ class CandidateRoute(BaseModel):
     fuel_saved_liters: Optional[float] = None
     co2_saved_kg: Optional[float] = None
     fuel_cost_savings_inr: Optional[float] = None
+    departure_sst_c: Optional[float] = None
+    departure_wind_dir_deg: Optional[float] = None
+    is_live_weather: Optional[bool] = None
 
 class RiskAssessment(BaseModel):
     overall_risk: RiskLevel
@@ -223,6 +237,8 @@ class OrchestrationResult(BaseModel):
     nearby_zones: Optional[List[MarineZone]] = None
     evidence_citations: List[SourceCitation] = Field(default_factory=list)
     detected_language: Optional[str] = "en"
+    map_action: Optional[Dict[str, Any]] = None
+    grounding_audit: Optional[Dict[str, Any]] = None
     attachment_metadata: Optional[Dict[str, Any]] = None
     processing_time_ms: float
 
