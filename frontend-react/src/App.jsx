@@ -6,6 +6,7 @@ import RoutePlanner from './components/RoutePlanner';
 import PFZAdvisor from './components/PFZAdvisor';
 import WeatherDashboard from './components/WeatherDashboard';
 import SafetyAlerts from './components/SafetyAlerts';
+import ResearchLab from './components/ResearchLab';
 import EmergencyModal from './components/EmergencyModal';
 import AlertNotificationModal from './components/AlertNotificationModal';
 import {
@@ -15,6 +16,7 @@ import {
   Fish,
   CloudSun,
   Shield,
+  FlaskConical,
   X,
   Minimize2,
   Maximize2,
@@ -31,7 +33,7 @@ export default function App() {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const tParam = params.get('tab');
-      if (tParam && ['home', 'chat', 'routes', 'pfz', 'weather', 'safety'].includes(tParam)) {
+      if (tParam && ['home', 'chat', 'routes', 'pfz', 'weather', 'safety', 'research'].includes(tParam)) {
         return tParam;
       }
     }
@@ -208,16 +210,39 @@ export default function App() {
   };
 
   // Real-time Chatbot ➔ Map Bridge
-  const handleMapAction = ({ type, data, mode, allZones }) => {
-    if (activeTab !== 'home') {
+  const handleMapAction = ({ type, data, mode, allZones, layer, enabled, layers, focusMap = true }) => {
+    if (focusMap && activeTab !== 'home') {
       setActiveTab('home');
       setIsHomePanelOpen(true);
     }
-    if (isMobile) {
+    if (focusMap && isMobile) {
       setMobileHomeView('map');
     }
 
-    if (type === 'pfz' && data) {
+    if (type === 'sync' && data) {
+      if (data.layers && typeof data.layers === 'object' && Object.keys(data.layers).length > 0) {
+        setExternalVectorLayers((prev) => ({ ...(prev || {}), ...data.layers }));
+      }
+      if (data.windy_mode !== undefined && data.windy_mode !== null) {
+        setExternalWindyMode(data.windy_mode === 'none' ? null : data.windy_mode);
+      }
+      if (data.route) {
+        setFocusedRoute(data.route);
+        setExternalWindyMode(null);
+        setExternalVectorLayers((prev) => ({ ...(prev || {}), routes: true }));
+      }
+      if (data.pfz) {
+        setFocusedPFZ({
+          ...data.pfz,
+          allZones: data.allZones || [data.pfz],
+        });
+        setExternalWindyMode(null);
+        setExternalVectorLayers((prev) => ({ ...(prev || {}), pfz: true }));
+      }
+      if (data.fly_to && data.fly_to.lat != null && data.fly_to.lon != null) {
+        setMapTargetLocation({ ...data.fly_to, ts: Date.now() });
+      }
+    } else if (type === 'pfz' && data) {
       setFocusedPFZ({
         ...data,
         allZones: allZones || data.allZones || null,
@@ -227,7 +252,7 @@ export default function App() {
       const lat = data.latitude ?? data.lat;
       const lon = data.longitude ?? data.lon;
       if (lat && lon) {
-        setMapTargetLocation({ lat, lon, zoom: 10, ts: Date.now() });
+        setMapTargetLocation({ lat, lon, zoom: 10, title: data.zone_name || data.name || 'PFZ Target', ts: Date.now() });
       }
     } else if (type === 'route' && data) {
       setFocusedRoute(data);
@@ -238,7 +263,7 @@ export default function App() {
         const lat = mid.latitude ?? mid.lat;
         const lon = mid.longitude ?? mid.lon;
         if (lat && lon) {
-          setMapTargetLocation({ lat, lon, zoom: 7, ts: Date.now() });
+          setMapTargetLocation({ lat, lon, zoom: 7, title: data.route_name || 'Sea Route', ts: Date.now() });
         }
       }
     } else if (type === 'weather') {
@@ -246,6 +271,12 @@ export default function App() {
         setExternalWindyMode(null);
       } else {
         setExternalWindyMode(mode);
+      }
+    } else if (type === 'layers') {
+      if (layers && typeof layers === 'object') {
+        setExternalVectorLayers((prev) => ({ ...(prev || {}), ...layers }));
+      } else if (layer) {
+        setExternalVectorLayers((prev) => ({ ...(prev || {}), [layer]: enabled !== false }));
       }
     } else if (type === 'flyto' && data) {
       setMapTargetLocation({ ...data, ts: Date.now() });
@@ -475,6 +506,16 @@ export default function App() {
               <Shield size={20} />
               <span className="rail-label">{t('navSafety', 'Safety Alerts')}</span>
             </button>
+
+            <button
+              type="button"
+              className={`rail-item ${activeTab === 'research' ? 'active' : ''}`}
+              onClick={() => handleSelectTab('research')}
+              title={t('navResearch', 'Research Lab')}
+            >
+              <FlaskConical size={20} />
+              <span className="rail-label">{t('navResearch', 'Research Lab')}</span>
+            </button>
           </nav>
         )}
 
@@ -578,7 +619,6 @@ export default function App() {
                       }}
                       onMapAction={(action) => {
                         handleMapAction(action);
-                        if (isMobile) setMobileHomeView('map');
                       }}
                       isDedicatedPage={false}
                       selectedMapTarget={selectedMapTarget}
@@ -760,6 +800,13 @@ export default function App() {
             <SafetyAlerts />
           </section>
         )}
+
+        {/* 7. DEDICATED MARINE SCIENCE & AI RESEARCH LAB */}
+        {activeTab === 'research' && (
+          <section className="dedicated-full-page">
+            <ResearchLab />
+          </section>
+        )}
       </main>
 
       {/* Mobile Bottom Navigation Bar (Fixed at bottom on screens < 768px) */}
@@ -821,6 +868,15 @@ export default function App() {
             <Shield size={19} />
             <span>{t('navSafety', 'Safety')}</span>
           </button>
+
+          <button
+            type="button"
+            className={`mobile-tab-btn ${activeTab === 'research' ? 'active' : ''}`}
+            onClick={() => handleSelectTab('research')}
+          >
+            <FlaskConical size={19} />
+            <span>{t('navResearch', 'Lab')}</span>
+          </button>
         </nav>
       )}
 
@@ -833,6 +889,8 @@ export default function App() {
           setIsEmergencyOpen(false);
         }}
         existingReceipt={emergencyReceipt}
+        shipLocation={shipLocation}
+        selectedMapTarget={selectedMapTarget}
       />
 
       {/* Maritime Hazard & Port Signal Notification Tray */}

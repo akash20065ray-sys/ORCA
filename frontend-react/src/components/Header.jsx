@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Bell, Globe } from 'lucide-react';
+import { Bell, Globe, Radio } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 
 export default function Header({
@@ -44,7 +44,7 @@ export default function Header({
       </div>
 
       <div className="header-actions">
-        {/* High-Visibility Emergency GMDSS Mayday Trigger Button */}
+        {/* High-Visibility GMDSS SOS Emergency Trigger Button */}
         <button
           type="button"
           className="header-sos-btn"
@@ -52,7 +52,8 @@ export default function Header({
           title={t('sosDistress', 'Emergency GMDSS Mayday Distress Beacon')}
         >
           <span className="sos-pulse-orb" />
-          <span className="sos-text">🚨 SOS</span>
+          <Radio size={14} strokeWidth={2.4} />
+          <span className="sos-text">SOS MAYDAY</span>
         </button>
 
         {/* Global Language Selector (Beside Alert Notification) */}
