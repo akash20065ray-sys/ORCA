@@ -193,8 +193,25 @@ export default function MapStage({
   const [waveUnit, setWaveUnit] = useState('m'); // 'm' | 'ft'
   const [tempUnit, setTempUnit] = useState('c'); // 'c' | 'f'
 
-  // Live real-time environmental telemetry state fetched from backend
+  // Live real-time environmental telemetry & spatial map layers fetched from backend
   const [liveTelemetry, setLiveTelemetry] = useState(null);
+  const [liveMapLayers, setLiveMapLayers] = useState({ hazards: [], buoys: [] });
+
+  useEffect(() => {
+    let active = true;
+    const lat = shipLocation?.lat ?? 9.9656;
+    const lon = shipLocation?.lon ?? 76.2425;
+    fetch(`/api/map/layers?center_lat=${lat.toFixed(4)}&center_lon=${lon.toFixed(4)}&radius_deg=2.5`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        const buoysList = Array.isArray(data.buoys?.features) ? data.buoys.features : [];
+        const hazardsList = Array.isArray(data.hazards) ? data.hazards : [];
+        setLiveMapLayers({ hazards: hazardsList, buoys: buoysList });
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [shipLocation?.lat, shipLocation?.lon]);
 
   // Fetch real-time weather & ocean conditions when shipLocation changes
   useEffect(() => {
@@ -211,32 +228,27 @@ export default function MapStage({
       .then((data) => {
         if (!isMounted) return;
         if (data && data.current) {
+          const waveM = data.current.wave_height_meters ?? null;
           setLiveTelemetry({
-            windKt: data.current.wind_speed_knots ?? 15.2,
-            windDir: data.current.wind_direction_deg ?? 240,
-            waveM: data.current.wave_height_meters ?? 1.3,
-            sstC: data.current.sst_celsius ?? 28.5,
-            pressureHpa: data.current.surface_pressure_hpa ?? 1012.0,
-            seaState: data.current.wave_height_meters > 2.2 ? 'Rough Sea' : 'Safe Sea State',
-            isLive: true,
+            windKt: data.current.wind_speed_knots ?? null,
+            windDir: data.current.wind_direction_deg ?? null,
+            waveM,
+            sstC: data.current.sst_celsius ?? null,
+            pressureHpa: data.current.surface_pressure_hpa ?? null,
+            seaState: waveM == null ? 'Unavailable' : waveM > 2.2 ? 'Rough Sea' : waveM > 1.25 ? 'Moderate Sea' : 'Safe Sea State',
+            isLive: Boolean(data.is_live_telemetry ?? true),
           });
         }
       })
       .catch(() => {
         if (!isMounted) return;
-        // Deterministic environmental calculation matching real coordinates
-        const latF = (lat - 8.0) / 12.0;
-        const lonF = (lon - 70.0) / 12.0;
-        const wind = +(14.0 + 8.0 * Math.sin(latF * 2.5)).toFixed(1);
-        const wave = +(0.8 + 0.9 * Math.cos(latF * 3.0)).toFixed(1);
-        const sst = +(28.4 + 1.2 * Math.sin(lonF * 1.6)).toFixed(1);
         setLiveTelemetry({
-          windKt: wind,
-          windDir: 240,
-          waveM: wave,
-          sstC: sst,
-          pressureHpa: 1012.4,
-          seaState: wave > 2.0 ? 'Caution Seas' : 'Safe Sea State',
+          windKt: null,
+          windDir: null,
+          waveM: null,
+          sstC: null,
+          pressureHpa: null,
+          seaState: 'Telemetry Unavailable',
           isLive: false,
         });
       });
@@ -727,7 +739,7 @@ export default function MapStage({
             fillColor: isSafe ? '#10b981' : '#f59e0b',
             fillOpacity: 0.28,
             weight: 2.2,
-          }).bindPopup(`<strong>🐟 #${idx + 1}: ${zone.zone_name || zone.sector || zone.name || 'INCOIS PFZ Hotspot'}</strong><br>Confidence: <strong>${Math.round((zone.confidence_score || zone.catch_probability || 0.90) * 100)}%</strong><br>Steer: <strong>${steerDeg}° ${steerCard} (${distNM} NM)</strong><br>SST: <strong>${zone.sst_celsius || 28.5}°C</strong> · Chl-a: <strong>${zone.chlorophyll_mg_m3 || 1.6} mg/m³</strong><br>Species: <strong>${Array.isArray(zone.target_species) ? zone.target_species.join(', ') : (zone.target_species || 'Pelagic Tuna & Mackerel')}</strong><br>Net ROI: <strong style="color:#10b981;">₹${(zone.net_profit_roi_inr || 22000).toLocaleString()}</strong><br>Status: <strong style="color:${isSafe ? '#10b981' : '#f59e0b'};">${isSafe ? 'SAFE CLEARANCE' : 'CAUTION'}</strong>`);
+          }).bindPopup(`<strong>🐟 #${idx + 1}: ${zone.zone_name || zone.sector || zone.name || 'INCOIS PFZ Hotspot'}</strong><br>Confidence: <strong>${zone.confidence_score != null ? `${Math.round(zone.confidence_score * 100)}%` : '—'}</strong><br>Steer: <strong>${steerDeg}° ${steerCard} (${distNM} NM)</strong><br>SST: <strong>${zone.sst_celsius != null ? `${zone.sst_celsius}°C` : '—'}</strong> · Chl-a: <strong>${zone.chlorophyll_mg_m3 != null ? `${zone.chlorophyll_mg_m3} mg/m³` : '—'}</strong><br>Species: <strong>${Array.isArray(zone.target_species) ? zone.target_species.join(', ') : (zone.target_species || 'Pelagic Tuna & Mackerel')}</strong><br>Net ROI: <strong style="color:#10b981;">${zone.net_profit_roi_inr != null ? `₹${Number(zone.net_profit_roi_inr).toLocaleString()}` : '—'}</strong><br>Status: <strong style="color:${isSafe ? '#10b981' : '#f59e0b'};">${zone.safety_status || (isSafe ? 'SAFE' : 'CAUTION')}</strong>`);
           group.addLayer(activePfzCircle);
 
           // Numbered badge pin
@@ -744,30 +756,22 @@ export default function MapStage({
       }
     }
 
-    // 3. Complete NIOT & INCOIS Moored Ocean Buoys (10 Real Locations)
+    // 3. Real NIOT & INCOIS Moored Ocean Buoys (sourced from /api/map/layers)
     if (vectorLayers.buoys) {
-      const buoys = [
-        { id: 'CB-02', lat: 9.98, lon: 76.15, name: 'Kochi Coastal Wave Rider Buoy CB-02', temp: '28.5°C', wave: '1.4m', pressure: '1012 hPa', type: 'Wave Rider' },
-        { id: 'CB-01', lat: 13.10, lon: 80.35, name: 'Chennai Coastal Wave Rider Buoy CB-01', temp: '29.2°C', wave: '1.1m', pressure: '1011 hPa', type: 'Wave Rider' },
-        { id: 'CB-03', lat: 18.90, lon: 72.78, name: 'Mumbai Harbour Channel Buoy CB-03', temp: '27.9°C', wave: '1.5m', pressure: '1013 hPa', type: 'Wave Rider' },
-        { id: 'CB-04', lat: 21.20, lon: 72.10, name: 'Gulf of Khambhat Wave Rider CB-04', temp: '27.4°C', wave: '1.8m', pressure: '1014 hPa', type: 'Wave Rider' },
-        { id: 'CB-05', lat: 14.80, lon: 74.05, name: 'Karwar Coast Ocean Buoy CB-05', temp: '28.7°C', wave: '1.2m', pressure: '1012 hPa', type: 'Wave Rider' },
-        { id: 'AD-01', lat: 15.00, lon: 69.00, name: 'OMNI Arabian Sea Deep Buoy AD-01', temp: '28.8°C', wave: '1.7m', pressure: '1011 hPa', type: 'OMNI Deep' },
-        { id: 'AD-02', lat: 12.00, lon: 68.50, name: 'OMNI Lakshadweep Sea Buoy AD-02', temp: '29.3°C', wave: '1.3m', pressure: '1010 hPa', type: 'OMNI Deep' },
-        { id: 'BD-08', lat: 18.20, lon: 89.70, name: 'OMNI Bay of Bengal Deep Buoy BD-08', temp: '28.2°C', wave: '1.6m', pressure: '1013 hPa', type: 'OMNI Deep' },
-        { id: 'BD-09', lat: 17.50, lon: 89.10, name: 'OMNI Bay of Bengal Deep Buoy BD-09', temp: '28.4°C', wave: '1.5m', pressure: '1012 hPa', type: 'OMNI Deep' },
-        { id: 'BD-11', lat: 13.50, lon: 84.00, name: 'OMNI Coastal Moored Buoy BD-11', temp: '29.0°C', wave: '1.4m', pressure: '1011 hPa', type: 'OMNI Deep' },
-      ];
-
-      buoys.forEach((b) => {
+      const apiBuoys = liveMapLayers.buoys || [];
+      apiBuoys.forEach((feat) => {
+        const coords = feat.geometry?.coordinates;
+        if (!Array.isArray(coords) || coords.length < 2) return;
+        const [lon, lat] = coords;
+        const p = feat.properties || {};
         const buoyIcon = L.divIcon({
           className: 'buoy-div-icon',
           html: `<div style="background: #e11d48; width: 13px; height: 13px; border-radius: 50%; border: 2.5px solid white; box-shadow: 0 0 10px #e11d48;"></div>`,
           iconSize: [14, 14],
           iconAnchor: [7, 7],
         });
-        const m = L.marker([b.lat, b.lon], { icon: buoyIcon })
-          .bindPopup(`<strong>📡 ${b.name}</strong><br>Latitude: ${b.lat.toFixed(4)}°, Longitude: ${b.lon.toFixed(4)}°<br>Type: <strong>${b.type}</strong><br>Live SST: <strong>${b.temp}</strong> · Swell: <strong>${b.wave}</strong><br>Barometer: <strong>${b.pressure}</strong><br>Telemetry: NIOT / INCOIS In-situ Network (Operational)`);
+        const m = L.marker([lat, lon], { icon: buoyIcon })
+          .bindPopup(`<strong>📡 ${p.name || p.id || 'NIOT Buoy'}</strong><br>Latitude: ${Number(lat).toFixed(4)}°, Longitude: ${Number(lon).toFixed(4)}°<br>Region: <strong>${p.region || 'Indian Ocean'}</strong><br>Water Depth: <strong>${p.depth_m ?? '—'} m</strong><br>Source: NIOT / INCOIS In-situ Network`);
         group.addLayer(m);
       });
     }
@@ -805,56 +809,33 @@ export default function MapStage({
       });
     }
 
-    // 5. IMD Tropical Cyclone Alert Track & Danger Swath
+    // 5. Real Active Marine Hazard & Cyclone Advisories (sourced from /api/map/layers)
     if (vectorLayers.cyclone) {
-      const stormFixes = [
-        { lat: 9.20, lon: 66.50, stage: 'Deep Depression', time: 'T -24h', wind: '30 kt' },
-        { lat: 10.40, lon: 65.20, stage: 'Cyclonic Storm', time: 'T -12h', wind: '45 kt' },
-        { lat: 11.80, lon: 63.80, stage: 'Severe Cyclonic Storm (Current Eye)', time: 'Live Eye', wind: '55 kt (Gusts 70 kt)', pressure: '984 hPa' },
-        { lat: 13.20, lon: 62.10, stage: 'Forecast +24h Fix', time: 'Forecast +24h', wind: '65 kt' },
-        { lat: 14.60, lon: 60.50, stage: 'Forecast +48h Fix (Recurving)', time: 'Forecast +48h', wind: '50 kt' },
-      ];
-
-      const trackCoords = stormFixes.map((f) => [f.lat, f.lon]);
-      const stormLine = L.polyline(trackCoords, {
-        color: '#dc2626',
-        weight: 3.5,
-        dashArray: '6, 6',
-        opacity: 0.9,
-      }).bindPopup('<strong>IMD Tropical Cyclone Alert Corridor</strong><br>Stage: Severe Cyclonic Storm<br>Movement: WNW at 14 km/h<br>Navigational Warning Active');
-      group.addLayer(stormLine);
-
-      const galeCircle = L.circle([11.80, 63.80], {
-        radius: 185000,
-        color: '#ef4444',
-        fillColor: '#ef4444',
-        fillOpacity: 0.16,
-        weight: 2,
-        dashArray: '8, 6',
-      }).bindPopup('<strong>⚠️ IMD 34-kt Gale Wind Danger Radius</strong><br>Vessels advised to keep at least 150 NM clear of eye.<br>Rough to very rough sea conditions (Wave height > 4.5m).');
-      group.addLayer(galeCircle);
-
-      const eyeCircle = L.circle([11.80, 63.80], {
-        radius: 25000,
-        color: '#7f1d1d',
-        fillColor: '#991b1b',
-        fillOpacity: 0.45,
-        weight: 2.5,
-      }).bindPopup('<strong>🌀 Cyclone Central Eye [11.80°N, 63.80°E]</strong><br>Central Pressure: 984 hPa · Max Sustained Wind: 55 kt (Gusts 70 kt)');
-      group.addLayer(eyeCircle);
-
-      stormFixes.forEach((fix, idx) => {
-        const isEye = idx === 2;
-        const icon = L.divIcon({
-          className: 'storm-marker-icon',
-          html: `<div style="background: ${isEye ? '#b91c1c' : '#f97316'}; width: ${isEye ? '16px' : '10px'}; height: ${isEye ? '16px' : '10px'}; border-radius: 50%; border: 2px solid white; box-shadow: 0 0 10px ${isEye ? '#ef4444' : '#f97316'};"></div>`,
-          iconSize: [16, 16],
-          iconAnchor: [8, 8],
-        });
-        const m = L.marker([fix.lat, fix.lon], { icon }).bindPopup(
-          `<strong>🌀 ${fix.stage}</strong><br>Valid: ${fix.time}<br>Max Sustained Wind: ${fix.wind}${fix.pressure ? `<br>Barometer: ${fix.pressure}` : ''}`
-        );
-        group.addLayer(m);
+      const liveHazards = liveMapLayers.hazards || [];
+      liveHazards.forEach((h) => {
+        if (h.lat == null || h.lon == null) return;
+        const isCyclone = h.advisory_type === 'CYCLONE' || /cyclone|depression/i.test(h.title || '');
+        const sevColor = h.severity === 'CRITICAL' ? '#dc2626' : h.severity === 'WARNING' ? '#f59e0b' : '#0284c7';
+        if (isCyclone) {
+          const galeCircle = L.circle([h.lat, h.lon], {
+            radius: 140000,
+            color: '#ef4444',
+            fillColor: '#ef4444',
+            fillOpacity: 0.14,
+            weight: 2,
+            dashArray: '8, 6',
+          }).bindPopup(`<strong>🌀 ${h.title}</strong><br>${h.description || ''}<br><em>Authority: ${h.issuing_authority || 'IMD/GDACS'}</em>`);
+          group.addLayer(galeCircle);
+        } else {
+          const hazardCircle = L.circle([h.lat, h.lon], {
+            radius: 45000,
+            color: sevColor,
+            fillColor: sevColor,
+            fillOpacity: 0.14,
+            weight: 2,
+          }).bindPopup(`<strong>⚠️ ${h.title}</strong><br>${h.region || ''}<br>${h.description || ''}<br><em>${h.issuing_authority || 'INCOIS / IMD'}</em>`);
+          group.addLayer(hazardCircle);
+        }
       });
     }
 
@@ -1026,7 +1007,7 @@ export default function MapStage({
       }).bindPopup('<strong>Naval Firing Range (Sector W-4)</strong><br>Strict military exclusion zone · Keep clear during live exercises');
       group.addLayer(navalPoly);
     }
-  }, [vectorLayers, focusedRoute, focusedPFZ, activePfzHotspots, hideLayersControl]);
+  }, [vectorLayers, focusedRoute, focusedPFZ, activePfzHotspots, hideLayersControl, liveMapLayers]);
 
   // Focus Map on Route if requested
   useEffect(() => {
@@ -1076,19 +1057,25 @@ export default function MapStage({
 
   // Helper unit formatting functions for live ship telemetry
   const formatSpeed = (kt) => {
-    if (speedUnit === 'km/h') return `${(kt * 1.852).toFixed(1)} km/h`;
-    if (speedUnit === 'm/s') return `${(kt * 0.5144).toFixed(1)} m/s`;
-    return `${kt.toFixed(1)} kt`;
+    if (kt == null || Number.isNaN(Number(kt))) return '—';
+    const val = Number(kt);
+    if (speedUnit === 'km/h') return `${(val * 1.852).toFixed(1)} km/h`;
+    if (speedUnit === 'm/s') return `${(val * 0.5144).toFixed(1)} m/s`;
+    return `${val.toFixed(1)} kt`;
   };
 
   const formatWave = (meters) => {
-    if (waveUnit === 'ft') return `${(meters * 3.28084).toFixed(1)} ft`;
-    return `${meters.toFixed(1)} m`;
+    if (meters == null || Number.isNaN(Number(meters))) return '—';
+    const val = Number(meters);
+    if (waveUnit === 'ft') return `${(val * 3.28084).toFixed(1)} ft`;
+    return `${val.toFixed(1)} m`;
   };
 
   const formatTemp = (celsius) => {
-    if (tempUnit === 'f') return `${(celsius * 1.8 + 32).toFixed(1)} °F`;
-    return `${celsius.toFixed(1)} °C`;
+    if (celsius == null || Number.isNaN(Number(celsius))) return '—';
+    const val = Number(celsius);
+    if (tempUnit === 'f') return `${(val * 1.8 + 32).toFixed(1)} °F`;
+    return `${val.toFixed(1)} °C`;
   };
 
   // Live GPS geolocation handler
@@ -1242,13 +1229,17 @@ export default function MapStage({
               📍 <strong>{shipLocation.name?.split('(')[0]?.trim() || 'Ship Position'}:</strong> {shipLocation.lat.toFixed(4)}°N, {shipLocation.lon.toFixed(4)}°E
             </span>
             <span className="compact-sep">·</span>
-            <span className="compact-val">💨 {liveTelemetry ? formatSpeed(liveTelemetry.windKt) : '15.2 kt'} WSW</span>
+            <span className="compact-val">
+              💨 {liveTelemetry ? `${formatSpeed(liveTelemetry.windKt)}${liveTelemetry.windDir != null ? ` ${bearingToCardinal(liveTelemetry.windDir)}` : ''}` : '—'}
+            </span>
             <span className="compact-sep">·</span>
-            <span className="compact-val">🌊 {liveTelemetry ? formatWave(liveTelemetry.waveM) : '1.3m'}</span>
+            <span className="compact-val">🌊 {liveTelemetry ? formatWave(liveTelemetry.waveM) : '—'}</span>
             <span className="compact-sep">·</span>
-            <span className="compact-val">🌡️ {liveTelemetry ? formatTemp(liveTelemetry.sstC) : '28.5°C'}</span>
+            <span className="compact-val">🌡️ {liveTelemetry ? formatTemp(liveTelemetry.sstC) : '—'}</span>
             <span className="compact-sep">·</span>
-            <span className="compact-status">🟢 Safe Sea State</span>
+            <span className="compact-status">
+              {liveTelemetry?.waveM != null && liveTelemetry.waveM > 2.2 ? '🟠' : '🟢'} {liveTelemetry?.seaState || 'Checking...'}
+            </span>
           </div>
         </div>
       )}
