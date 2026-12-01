@@ -100,12 +100,32 @@ async def get_weather_forecast(
     # 2. Fetch SST from Ocean Connector
     ocean_res = ocean_sst_chl_connector.fetch_data(target_lat, target_lon)
 
-    # 3. Tide Model
-    tide_data = _calculate_tide_model(target_lat, target_lon)
+    # 3. Tide Model (Use live Open-Meteo sea_level_height_msl when available, else M2 harmonic fallback)
+    sea_lvl = marine_res.get("sea_level_hourly", {})
+    sl_times = sea_lvl.get("times") or []
+    sl_heights = sea_lvl.get("heights_msl") or []
+    valid_sl = [(t, float(v)) for t, v in zip(sl_times, sl_heights) if v is not None]
+    if len(valid_sl) >= 6:
+        curr_sl = marine_res.get("current", {}).get("sea_level_height_msl")
+        curr_h = round(float(curr_sl), 2) if curr_sl is not None else round(valid_sl[0][1], 2)
+        window = valid_sl[:24]
+        vals = [v for _, v in window]
+        max_v, min_v = max(vals), min(vals)
+        tide_data = {
+            "current_tide_height_m": curr_h,
+            "tidal_trend": "RISING (FLOOD)" if valid_sl[1][1] >= valid_sl[0][1] else "FALLING (EBB)",
+            "mean_spring_range_m": round(max_v - min_v, 2),
+            "next_high_tide": window[vals.index(max_v)][0],
+            "next_low_tide": window[vals.index(min_v)][0],
+            "is_live": True,
+            "datum": "Open-Meteo Marine Sea Level Height (MSL)"
+        }
+    else:
+        tide_data = _calculate_tide_model(target_lat, target_lon)
 
-    # 4. Regional Advisories & Port Signals
+    # 4. Regional Advisories & Port Signals (scoped to target coordinates)
     from backend.data_connectors.advisories import marine_advisories_connector
-    hazards = marine_advisories_connector.fetch_data()
+    hazards = marine_advisories_connector.fetch_data(location_lat=target_lat, location_lon=target_lon)
 
     current_dict = marine_res.get("current", {})
     timeline = marine_res.get("timeline", [])
@@ -177,16 +197,21 @@ async def get_weather_forecast(
             "longitude": target_lon
         },
         "current": {
-            "temperature_celsius": current_dict.get("temperature_c", 29.2),
-            "sst_celsius": ocean_res.get("sst_celsius", 28.6),
+            "temperature_celsius": current_dict.get("temperature_c") if current_dict.get("temperature_c") is not None else ocean_res.get("sst_celsius"),
+            "sst_celsius": ocean_res.get("sst_celsius"),
             "wind_speed_knots": curr_wind,
-            "wind_gusts_knots": current_dict.get("wind_gusts_kts", 18.5),
-            "wind_direction_deg": current_dict.get("wind_direction_deg", 235),
+            "wind_gusts_knots": current_dict.get("wind_gusts_kts"),
+            "wind_direction_deg": current_dict.get("wind_direction_deg"),
             "wave_height_meters": curr_wave,
             "swell_wave_height_meters": curr_swell,
-            "wave_period_seconds": current_dict.get("wave_period_s", 7.8),
-            "surface_pressure_hpa": current_dict.get("surface_pressure_hpa", 1011.5),
-            "weather_condition": current_dict.get("weather_condition", "Partly Cloudy")
+            "wave_period_seconds": current_dict.get("wave_period_s"),
+            "surface_pressure_hpa": current_dict.get("surface_pressure_hpa"),
+            "pressure_trend": current_dict.get("pressure_trend", "Steady"),
+            "visibility_nm": current_dict.get("visibility_nm"),
+            "visibility_km": current_dict.get("visibility_km"),
+            "weather_condition": current_dict.get("weather_condition"),
+            "is_live_weather": bool(marine_res.get("is_live", False)),
+            "is_live_sst": bool(ocean_res.get("is_live", False))
         },
         "safe_window_summary": safe_window,
         "port_danger_signal": port_sig,
@@ -196,10 +221,13 @@ async def get_weather_forecast(
         "next_12_hours": next_12,
         "timeline": timeline[:hours],
         "data_provenance": {
-            "atmospheric_source": "Open-Meteo High-Resolution Global Forecast",
-            "marine_source": "ECMWF Wave Model (0.1° resolution)",
-            "satellite_sst": "NOAA GHRSST / Copernicus Sentinel-3 SLSTR",
-            "tide_datum": "Survey of India Tide Benchmark Network",
+            "atmospheric_source": marine_res.get("source", "Open-Meteo Marine & Atmospheric Service"),
+            "marine_source": marine_res.get("dataset", "Open-Meteo Marine Model"),
+            "satellite_sst": ocean_res.get("source", "Open-Meteo SST / NOAA CoastWatch ERDDAP"),
+            "tide_datum": tide_data.get("datum", "Open-Meteo Sea Level Height / M2 Harmonic"),
+            "is_live_weather": bool(marine_res.get("is_live", False)),
+            "is_live_sst": bool(ocean_res.get("is_live", False)),
+            "is_live_tide": bool(tide_data.get("is_live", False)),
             "retrieved_at": datetime.now(timezone.utc).isoformat()
         }
     }

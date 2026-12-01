@@ -24,44 +24,52 @@ class MarineRiskEngine:
         precautions: List[str] = []
         risk_score = 0 # 0 (calm/safe) to 100 (extreme danger)
 
+        vessel_profiles = {
+            "artisanal_fishing_craft": {"label": "Artisanal Craft (<15m)", "w_mod": 1.5, "w_high": 2.2, "w_crit": 3.2, "v_mod": 14.0, "v_high": 22.0, "v_crit": 32.0},
+            "mechanized_boat": {"label": "Mechanized Trawler (15-30m)", "w_mod": 2.0, "w_high": 2.8, "w_crit": 4.0, "v_mod": 18.0, "v_high": 26.0, "v_crit": 36.0},
+            "deep_sea_trawler": {"label": "Deep-Sea Longliner (>30m)", "w_mod": 2.5, "w_high": 3.5, "w_crit": 4.8, "v_mod": 22.0, "v_high": 30.0, "v_crit": 42.0},
+            "coastal_patrol": {"label": "Coastal Patrol Craft", "w_mod": 3.0, "w_high": 4.0, "w_crit": 5.5, "v_mod": 25.0, "v_high": 35.0, "v_crit": 48.0},
+        }
+        prof = vessel_profiles.get((vessel_type or "artisanal_fishing_craft").lower(), vessel_profiles["artisanal_fishing_craft"])
+
         # 1. Wave Risk Component
         wave_risk = RiskLevel.LOW
-        if wave_height_m >= 3.5 or swell_wave_m >= 3.0:
+        if wave_height_m >= prof["w_crit"] or swell_wave_m >= max(2.8, prof["w_crit"] - 0.5):
             wave_risk = RiskLevel.CRITICAL
             risk_score += 45
-            reasons.append(f"Significant wave height of {wave_height_m:.1f}m (Douglas Sea State 5-6: High to Very High rough seas) poses severe capsize risk.")
-            precautions.append("Total prohibition on small craft departure. Commercial vessels maintain ballast stability.")
-        elif wave_height_m >= 2.2 or swell_wave_m >= 2.0:
+            reasons.append(f"Significant wave height of {wave_height_m:.1f}m exceeds {prof['label']} critical capsize threshold ({prof['w_crit']:.1f}m).")
+            precautions.append("Total prohibition on departure. Commercial vessels maintain ballast stability.")
+        elif wave_height_m >= prof["w_high"] or swell_wave_m >= max(2.0, prof["w_high"] - 0.2):
             wave_risk = RiskLevel.HIGH
             risk_score += 32
-            reasons.append(f"Rough sea conditions with {wave_height_m:.1f}m wave height and {swell_wave_m:.1f}m swell.")
+            reasons.append(f"Rough sea conditions ({wave_height_m:.1f}m wave, {swell_wave_m:.1f}m swell) exceed {prof['label']} safe limit ({prof['w_high']:.1f}m).")
             precautions.append("Small crafts (< 12m) should not venture into open sea. Deep-sea trawlers exercise extreme vigilance.")
-        elif wave_height_m >= 1.5:
+        elif wave_height_m >= prof["w_mod"]:
             wave_risk = RiskLevel.MODERATE
             risk_score += 18
-            reasons.append(f"Moderate sea state with {wave_height_m:.1f}m wave height. Small craft may experience choppiness.")
+            reasons.append(f"Moderate sea state ({wave_height_m:.1f}m wave height) relative to {prof['label']} tolerance.")
             precautions.append("Life jackets mandatory at all times. Check bilge pumps and VHF marine radio before departure.")
         else:
             wave_risk = RiskLevel.LOW
             risk_score += 5
-            reasons.append(f"Favourable wave conditions ({wave_height_m:.1f}m wave height, smooth to slight sea).")
+            reasons.append(f"Favourable wave conditions ({wave_height_m:.1f}m wave height within {prof['label']} threshold).")
 
         # 2. Wind Risk Component
         wind_risk = RiskLevel.LOW
-        if wind_speed_kts >= 34.0 or wind_gusts_kts >= 42.0:
+        if wind_speed_kts >= prof["v_crit"] or wind_gusts_kts >= (prof["v_crit"] + 8.0):
             wind_risk = RiskLevel.CRITICAL
             risk_score += 40
-            reasons.append(f"Gale-force winds of {wind_speed_kts:.1f} kts with dangerous gusts up to {wind_gusts_kts:.1f} kts (Beaufort Scale 8+).")
+            reasons.append(f"Gale-force winds of {wind_speed_kts:.1f} kts (gusts {wind_gusts_kts:.1f} kts) exceed {prof['label']} critical wind rating.")
             precautions.append("Harbour lockdown recommended. Seek sheltered anchorage immediately.")
-        elif wind_speed_kts >= 22.0 or wind_gusts_kts >= 28.0:
+        elif wind_speed_kts >= prof["v_high"] or wind_gusts_kts >= (prof["v_high"] + 6.0):
             wind_risk = RiskLevel.HIGH
             risk_score += 26
-            reasons.append(f"Strong breeze/near-gale winds ({wind_speed_kts:.1f} kts, gusts {wind_gusts_kts:.1f} kts).")
+            reasons.append(f"Strong winds ({wind_speed_kts:.1f} kts, gusts {wind_gusts_kts:.1f} kts) exceed {prof['label']} safe limit ({prof['v_high']:.0f} kts).")
             precautions.append("Avoid open ocean runs. Secure all deck gear.")
-        elif wind_speed_kts >= 14.0 or wind_gusts_kts >= 19.0:
+        elif wind_speed_kts >= prof["v_mod"] or wind_gusts_kts >= (prof["v_mod"] + 5.0):
             wind_risk = RiskLevel.MODERATE
             risk_score += 12
-            reasons.append(f"Moderate breeze ({wind_speed_kts:.1f} kts, gusts {wind_gusts_kts:.1f} kts).")
+            reasons.append(f"Moderate breeze ({wind_speed_kts:.1f} kts, gusts {wind_gusts_kts:.1f} kts) for {prof['label']}.")
         else:
             wind_risk = RiskLevel.LOW
             risk_score += 4
@@ -88,10 +96,13 @@ class MarineRiskEngine:
                     reasons.append(f"Active {h.issuing_authority} Advisory: {h.title} (Port Signal {h.port_warning_signal or 'N/A'}).")
                     precautions.append(f"Comply with local port authority directives: {h.description[:120]}...")
                 elif h.severity == "WATCH" or h.severity == "ADVISORY":
-                    if hazard_risk not in (RiskLevel.HIGH, RiskLevel.CRITICAL):
-                        hazard_risk = RiskLevel.MODERATE
-                    risk_score += 12
-                    reasons.append(f"Advisory: {h.title} ({h.region}).")
+                    if h.port_warning_signal is not None and h.port_warning_signal <= 1:
+                        reasons.append(f"Routine Bulletin: {h.title} (Port Signal 1 — Normal Watch).")
+                    else:
+                        if hazard_risk not in (RiskLevel.HIGH, RiskLevel.CRITICAL):
+                            hazard_risk = RiskLevel.MODERATE
+                        risk_score += 12
+                        reasons.append(f"Advisory: {h.title} ({h.region}).")
 
         # 4. Geofencing & IMBL Proximity Warnings
         if geofence_alerts:

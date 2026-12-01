@@ -136,16 +136,46 @@ async def get_active_marine_alerts(
 async def get_port_warning_signals() -> Dict[str, Any]:
     """
     Returns the complete 11-stage IMD Port Warning Signal catalog
-    with daytime flag shapes, nighttime beacon lamps, and skipper instructions.
+    together with live telemetry-derived signal status across major Indian ports.
     """
+    from backend.data_connectors.open_meteo import open_meteo_connector
+
+    monitored_ports = [
+        {"port": "Cochin Port (Kochi)", "lat": 9.9656, "lon": 76.2425},
+        {"port": "Mumbai Harbour", "lat": 18.9400, "lon": 72.8350},
+        {"port": "Chennai Port", "lat": 13.0827, "lon": 80.2707},
+        {"port": "Visakhapatnam Port", "lat": 17.6868, "lon": 83.2185},
+    ]
+
+    active_ports_live = []
+    for p in monitored_ports:
+        obs = open_meteo_connector.fetch_data(p["lat"], p["lon"], forecast_hours=12)
+        curr = obs.get("current", {})
+        wind_kts = float(curr.get("wind_speed_kts") or 0.0)
+        wave_m = float(curr.get("wave_height_m") or 0.0)
+
+        if wind_kts >= 48 or wave_m >= 4.0:
+            sig, status = 7, f"Danger: Severe squall/gale ({wind_kts:.1f} kts, {wave_m:.1f}m waves)"
+        elif wind_kts >= 28 or wave_m >= 2.5:
+            sig, status = 3, f"Local Cautionary: Squally winds ({wind_kts:.1f} kts, {wave_m:.1f}m waves)"
+        elif wind_kts >= 17 or wave_m >= 1.8:
+            sig, status = 2, f"Warning: Fresh breeze & wave surge ({wind_kts:.1f} kts, {wave_m:.1f}m waves)"
+        else:
+            sig, status = 1, f"Normal / Watch: {wind_kts:.1f} kts winds, {wave_m:.1f}m waves"
+
+        active_ports_live.append({
+            "port": p["port"],
+            "hoisted_signal": sig,
+            "wind_speed_kts": round(wind_kts, 1),
+            "wave_height_m": round(wave_m, 2),
+            "is_live": bool(obs.get("is_live", False)),
+            "status": status,
+        })
+
     return {
         "system": "India Meteorological Department (IMD) Standard Maritime Port Warning Signal Code",
         "total_signals": len(IMD_PORT_SIGNALS_REGISTRY),
         "signals": IMD_PORT_SIGNALS_REGISTRY,
-        "active_ports_sample": [
-            {"port": "Cochin Port (Kochi)", "hoisted_signal": 1, "status": "Cautionary: Distant swell monitored"},
-            {"port": "Mumbai Harbour", "hoisted_signal": 1, "status": "Normal Maritime Operations"},
-            {"port": "Chennai Port", "hoisted_signal": 2, "status": "Warning: Fresh breeze & wave surge"},
-            {"port": "Visakhapatnam Port", "hoisted_signal": 1, "status": "Normal Operations"}
-        ]
+        "active_ports_status": active_ports_live,
+        "active_ports_sample": active_ports_live,
     }

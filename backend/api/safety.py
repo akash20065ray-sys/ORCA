@@ -46,8 +46,8 @@ def _evaluate_safety_core(
     wind_spd = curr.get("wind_speed_kts", 14.0)
     wind_gst = curr.get("wind_gusts_kts", 18.0)
 
-    # 2. Check active hazards
-    all_hazards = marine_advisories_connector.fetch_data()
+    # 2. Check active hazards (geographically scoped to target coordinates)
+    all_hazards = marine_advisories_connector.fetch_data(location_lat=target_lat, location_lon=target_lon)
 
     # 3. Check spatial zones
     intersecting = spatial_index.find_intersecting_zones(target_lat, target_lon)
@@ -64,16 +64,25 @@ def _evaluate_safety_core(
         vessel_type=vessel_type or "artisanal_fishing_craft"
     )
 
-    # Compute Douglas Sea State index
-    douglas_state = 2 # Smooth
-    if wave_h >= 4.0: douglas_state = 6 # Very rough
-    elif wave_h >= 2.5: douglas_state = 5 # Rough
-    elif wave_h >= 1.25: douglas_state = 4 # Moderate
-    elif wave_h >= 0.5: douglas_state = 3 # Slight
+    # Compute exact Douglas Sea State index & label
+    if wave_h <= 0.0:
+        douglas_state, douglas_label = 0, "Calm (Glassy)"
+    elif wave_h < 0.1:
+        douglas_state, douglas_label = 1, "Calm (Rippled)"
+    elif wave_h < 0.5:
+        douglas_state, douglas_label = 2, "Smooth"
+    elif wave_h < 1.25:
+        douglas_state, douglas_label = 3, "Slight"
+    elif wave_h < 2.5:
+        douglas_state, douglas_label = 4, "Moderate"
+    elif wave_h < 4.0:
+        douglas_state, douglas_label = 5, "Rough"
+    else:
+        douglas_state, douglas_label = 6, "Very Rough"
 
-    # Compute Beaufort Force
-    beaufort_force = int(round((wind_spd / 1.6) ** (2/3))) if wind_spd > 0 else 0
-    beaufort_force = min(12, max(0, beaufort_force))
+    # Compute exact WMO Beaufort Force from wind speed in knots
+    bft_thresholds = [1, 4, 7, 11, 17, 22, 28, 34, 41, 48, 56, 64]
+    beaufort_force = sum(1 for thr in bft_thresholds if wind_spd >= thr)
 
     safety_score = assessment.safety_score if assessment.safety_score is not None else max(0, min(100, 100 - assessment.risk_score))
     overall_risk_str = assessment.overall_risk.value if hasattr(assessment.overall_risk, "value") else str(assessment.overall_risk)
@@ -95,10 +104,12 @@ def _evaluate_safety_core(
             "wave_height_meters": wave_h,
             "swell_height_meters": swell_h,
             "douglas_sea_state": douglas_state,
+            "douglas_sea_state_label": douglas_label,
             "wind_speed_knots": wind_spd,
             "wind_gusts_knots": wind_gst,
             "beaufort_wind_force": beaufort_force
         },
+        "is_live_telemetry": bool(weather_data.get("is_live", False)),
         "causal_factors": assessment.reasons,
         "mandatory_precautions": assessment.recommended_precautions,
         "vessel_profile": vessel_type or "artisanal_fishing_craft"
