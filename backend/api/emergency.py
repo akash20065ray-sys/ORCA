@@ -176,7 +176,9 @@ def _find_nearest_ships(lat: float, lon: float) -> List[Dict[str, Any]]:
             "bearing_degrees": bearing,
             "bearing_cardinal": cardinal,
             "speed_knots": v["speed_knots"],
-            "intercept_eta_minutes": eta_minutes
+            "intercept_eta_minutes": eta_minutes,
+            "is_simulated_ais": True,
+            "ais_note": "Simulated coastal traffic corridor vessel (no public live AIS feed configured)"
         })
 
     results.sort(key=lambda x: x["distance_nm"])
@@ -196,8 +198,22 @@ async def get_nearest_maritime_contacts(lat: float, lon: float) -> Dict[str, Any
     ships = _find_nearest_ships(lat, lon)
     nearest_ship = ships[0] if ships else None
 
+    from backend.data_connectors.open_meteo import open_meteo_connector
+    obs = open_meteo_connector.fetch_data(lat, lon, forecast_hours=12)
+    curr = obs.get("current", {})
+    wave_h = curr.get("wave_height_m")
+    swell_h = curr.get("swell_wave_height_m")
+    wind_k = curr.get("wind_speed_kts")
+    live_sea_summary = (
+        f"Wave {wave_h:.1f}m (Swell {swell_h:.1f}m) · Wind {wind_k:.0f} kt"
+        if wave_h is not None and wind_k is not None
+        else "Sea state observation unavailable"
+    )
+
     return {
         "coordinates": {"latitude": lat, "longitude": lon},
+        "sea_state_summary": live_sea_summary,
+        "is_live_sea_state": bool(obs.get("is_live", False)),
         "nearest_ship": nearest_ship,
         "other_ships_in_range": ships[1:] if len(ships) > 1 else [],
         "nearest_port": {
@@ -224,6 +240,7 @@ async def get_nearest_maritime_contacts(lat: float, lon: float) -> Dict[str, Any
 
 @router.post("/distress", response_model=DistressSignalResponse)
 @router.post("/broadcast", response_model=DistressSignalResponse)
+@router.post("/sos", response_model=DistressSignalResponse)
 async def broadcast_distress_beacon(req: DistressSignalRequest):
     """
     Dispatches official GMDSS Mayday distress transmission to the nearest
@@ -247,7 +264,21 @@ async def broadcast_distress_beacon(req: DistressSignalRequest):
     lat_card = "N" if req.latitude >= 0 else "S"
     lon_card = "E" if req.longitude >= 0 else "W"
     crew_val = req.crew_count or req.persons_on_board or 4
-    sea_val = req.sea_state or req.sea_state_description or "Moderate Swell 1.4m · Wind 16 kt"
+    sea_val = req.sea_state or req.sea_state_description
+    if not sea_val:
+        try:
+            from backend.data_connectors.open_meteo import open_meteo_connector
+            obs = open_meteo_connector.fetch_data(req.latitude, req.longitude, forecast_hours=12)
+            curr = obs.get("current", {})
+            w_h = curr.get("wave_height_m")
+            sw_h = curr.get("swell_wave_height_m")
+            w_k = curr.get("wind_speed_kts")
+            if w_h is not None and w_k is not None:
+                sea_val = f"Wave {w_h:.1f}m (Swell {sw_h:.1f}m) · Wind {w_k:.0f} kt"
+        except Exception:
+            sea_val = None
+    if not sea_val:
+        sea_val = "Awaiting coastal meteorological telemetry"
     desc_val = req.description or req.emergency_description or "Immediate Search & Rescue assistance requested offshore."
     vessel_val = req.vessel_id or "IND-KL-07-ORCA"
     callsign_val = req.callsign or req.vessel_name or "ORCA-INDIA"

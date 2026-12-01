@@ -1,35 +1,117 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useLanguage } from '../context/LanguageContext';
-import { ShieldAlert, X, Radio, CheckCircle2, Loader2, Download, Minimize2 } from 'lucide-react';
+import { ShieldAlert, X, Radio, CheckCircle2, Loader2, Download, Minimize2, Navigation } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { exportSOSReceiptPDF } from '../utils/pdfExport';
 
-export default function EmergencyModal({ isOpen, onClose, onTransmitSuccess, existingReceipt }) {
+function formatDMS(val, posChar, negChar) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return '—';
+  const dir = num >= 0 ? posChar : negChar;
+  const abs = Math.abs(num);
+  const deg = Math.floor(abs);
+  const min = ((abs - deg) * 60).toFixed(2).padStart(5, '0');
+  return `${String(deg).padStart(2, '0')}°${min}' ${dir}`;
+}
+
+export default function EmergencyModal({
+  isOpen,
+  onClose,
+  onTransmitSuccess,
+  existingReceipt,
+  shipLocation,
+  selectedMapTarget,
+}) {
   const { t } = useLanguage();
   const [isTransmitting, setIsTransmitting] = useState(false);
   const [receipt, setReceipt] = useState(existingReceipt || null);
   const [error, setError] = useState(null);
 
+  const initialLat = selectedMapTarget?.lat ?? shipLocation?.lat ?? 9.9656;
+  const initialLon = selectedMapTarget?.lon ?? shipLocation?.lon ?? 76.2425;
+
+  const [vesselId, setVesselId] = useState('IND-KL-07-ORCA');
+  const [callsign, setCallsign] = useState('ORCA-INDIA');
+  const [crewCount, setCrewCount] = useState(4);
+  const [distressType, setDistressType] = useState('FLOODING_AND_PROPULSION_LOSS');
+  const [coords, setCoords] = useState({ lat: initialLat, lon: initialLon });
+  const [liveContacts, setLiveContacts] = useState(null);
+  const [isLocating, setIsLocating] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const targetLat = selectedMapTarget?.lat ?? shipLocation?.lat ?? 9.9656;
+    const targetLon = selectedMapTarget?.lon ?? shipLocation?.lon ?? 76.2425;
+    setCoords({ lat: Number(targetLat), lon: Number(targetLon) });
+    setReceipt(existingReceipt || null);
+    setError(null);
+  }, [isOpen, selectedMapTarget, shipLocation, existingReceipt]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    fetch(`/api/emergency/nearest-contacts?lat=${coords.lat}&lon=${coords.lon}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (active && data) setLiveContacts(data);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isOpen, coords.lat, coords.lon]);
+
   if (!isOpen) return null;
+
+  const handleUseGps = () => {
+    if (!('geolocation' in navigator)) {
+      setError('Browser geolocation unavailable; adjust coordinates manually if needed.');
+      return;
+    }
+    setIsLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setCoords({
+          lat: parseFloat(pos.coords.latitude.toFixed(4)),
+          lon: parseFloat(pos.coords.longitude.toFixed(4)),
+        });
+        setIsLocating(false);
+        setError(null);
+      },
+      () => {
+        setIsLocating(false);
+        setError('Unable to obtain GPS fix; using active map/vessel coordinates.');
+      },
+      { enableHighAccuracy: true, timeout: 7000 }
+    );
+  };
+
+  const formattedCoords = `${formatDMS(coords.lat, 'N', 'S')}, ${formatDMS(coords.lon, 'E', 'W')}`;
+  const mrccLabel = liveContacts?.nearest_mrcc?.name || 'Nearest Coast Guard MRCC';
+  const seaStateDisplay = liveContacts?.sea_state_summary || 'Live telemetry pending';
+  const nearestPortLabel = liveContacts?.nearest_port
+    ? `${liveContacts.nearest_port.distance_nm} NM from ${liveContacts.nearest_port.name}`
+    : `${coords.lat.toFixed(4)}°N, ${coords.lon.toFixed(4)}°E`;
 
   const handleTransmit = async () => {
     setIsTransmitting(true);
     setError(null);
 
-    let dispatchData = null;
     try {
       const res = await fetch('/api/emergency/distress', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          vessel_id: 'IND-KL-07-ORCA',
-          vessel_name: 'ORCA-INDIA',
-          latitude: 9.9656,
-          longitude: 76.2425,
-          distress_type: 'FLOODING_AND_PROPULSION_LOSS',
-          persons_on_board: 4,
-          sea_state_description: 'MODERATE SWELL 1.4m · WIND 16 KT',
-          emergency_description: 'Vessel taking on water 12 NM off Cochin Port. Immediate assistance required.',
+          vessel_id: vesselId,
+          callsign,
+          vessel_name: callsign,
+          latitude: coords.lat,
+          longitude: coords.lon,
+          distress_type: distressType,
+          crew_count: Number(crewCount) || 1,
+          persons_on_board: Number(crewCount) || 1,
+          sea_state_description: liveContacts?.sea_state_summary || undefined,
+          emergency_description: `Vessel ${vesselId} reporting ${distressType.replace(/_/g, ' ').toLowerCase()} (${nearestPortLabel}). Immediate SAR assistance required.`,
         }),
       });
 
@@ -37,7 +119,7 @@ export default function EmergencyModal({ isOpen, onClose, onTransmitSuccess, exi
         throw new Error(`HTTP ${res.status}`);
       }
 
-      dispatchData = await res.json();
+      const dispatchData = await res.json();
       setReceipt(dispatchData);
 
       try {
@@ -49,35 +131,23 @@ export default function EmergencyModal({ isOpen, onClose, onTransmitSuccess, exi
       } catch {
         // Confetti optional
       }
-    } catch {
-      // Fallback simulated receipt
-      dispatchData = {
-        dispatch_token: 'MRCC-KOC-DISTRESS-8842',
-        ack_status: 'RECEIVED_BY_ICG_MRCC_KOCHI',
-        assigned_mrcc: 'Indian Coast Guard MRCC Kochi',
-        nearest_cg_asset: 'ICGS Samar (Fast Patrol Vessel)',
-        eta_minutes: 24,
-      };
-      setReceipt(dispatchData);
-    } finally {
-      setIsTransmitting(false);
       if (onTransmitSuccess && dispatchData) {
         onTransmitSuccess(dispatchData);
       }
+    } catch {
+      setError('Unable to reach ORCA Emergency Relay backend. Transmit Voice MAYDAY immediately on VHF Channel 16 or call Indian Coast Guard 1554.');
+    } finally {
+      setIsTransmitting(false);
     }
   };
 
   const handleDownloadPDF = () => {
-    const activeReceipt = receipt || existingReceipt || {
-      dispatch_token: 'MRCC-KOC-DISTRESS-8842',
-      assigned_mrcc: 'Indian Coast Guard MRCC Kochi',
-      nearest_cg_asset: 'ICGS Samar (Fast Patrol Vessel)',
-      eta_minutes: 24,
-    };
+    const activeReceipt = receipt || existingReceipt;
+    if (!activeReceipt) return;
     exportSOSReceiptPDF(activeReceipt, {
-      vessel_id: 'IND-KL-07-ORCA (ORCA-INDIA)',
-      coordinates: "09°57.93' N, 076°14.55' E (12 NM off Cochin)",
-      pob: '4 Crew Members (Lifejackets Donned)',
+      vessel_id: `${vesselId} (${callsign})`,
+      coordinates: `${formattedCoords} (${nearestPortLabel})`,
+      pob: `${crewCount} Crew Members (Lifejackets Donned)`,
     });
   };
 
@@ -108,7 +178,7 @@ export default function EmergencyModal({ isOpen, onClose, onTransmitSuccess, exi
             <ShieldAlert size={24} className="emergency-icon-pulse" style={{ color: '#ef4444' }} />
             <div>
               <h3 className="modal-title" style={{ color: '#f8fafc' }}>{t('emergencyTitle', 'GMDSS Emergency Distress Beacon')}</h3>
-              <p className="modal-sub" style={{ color: '#94a3b8' }}>{t('emergencySub', 'Direct Maritime Rescue Coordination Centre (MRCC Kochi) Relay')}</p>
+              <p className="modal-sub" style={{ color: '#94a3b8' }}>Direct Maritime Rescue Coordination Centre ({mrccLabel}) Relay</p>
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -128,23 +198,61 @@ export default function EmergencyModal({ isOpen, onClose, onTransmitSuccess, exi
         </div>
 
         <div className="modal-body">
-          {/* Telemetry Stat Grid */}
+          {/* Telemetry Stat Grid (Live & Editable) */}
           <div className="emergency-stats-grid">
             <div className="stat-box">
               <span className="s-lbl">VESSEL ID</span>
-              <span className="s-val">IND-KL-07-ORCA</span>
+              <input
+                type="text"
+                value={vesselId}
+                onChange={(e) => setVesselId(e.target.value)}
+                disabled={Boolean(receipt)}
+                style={{ background: 'transparent', border: 'none', borderBottom: '1px solid #475569', color: '#f8fafc', fontSize: '13px', fontWeight: '700', width: '100%' }}
+              />
             </div>
             <div className="stat-box">
-              <span className="s-lbl">GPS COORDINATES</span>
-              <span className="s-val">09°57.93' N, 076°14.55' E</span>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span className="s-lbl">GPS COORDINATES</span>
+                {!receipt && (
+                  <button
+                    type="button"
+                    onClick={handleUseGps}
+                    disabled={isLocating}
+                    style={{ background: '#0f172a', color: '#38bdf8', border: '1px solid #334155', borderRadius: '4px', padding: '2px 6px', fontSize: '10px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '3px' }}
+                  >
+                    <Navigation size={10} />
+                    <span>{isLocating ? 'Fixing...' : 'GPS Fix'}</span>
+                  </button>
+                )}
+              </div>
+              <span className="s-val">{formattedCoords}</span>
             </div>
             <div className="stat-box">
               <span className="s-lbl">PERSONS ON BOARD</span>
-              <span className="s-val">4 Crew</span>
+              <input
+                type="number"
+                min="1"
+                max="500"
+                value={crewCount}
+                onChange={(e) => setCrewCount(Math.max(1, parseInt(e.target.value || '1', 10)))}
+                disabled={Boolean(receipt)}
+                style={{ background: 'transparent', border: 'none', borderBottom: '1px solid #475569', color: '#f8fafc', fontSize: '13px', fontWeight: '700', width: '70px' }}
+              />
             </div>
             <div className="stat-box">
-              <span className="s-lbl">EMERGENCY FREQ</span>
-              <span className="s-val">VHF CH 16 / DSC 70</span>
+              <span className="s-lbl">DISTRESS TYPE</span>
+              <select
+                value={distressType}
+                onChange={(e) => setDistressType(e.target.value)}
+                disabled={Boolean(receipt)}
+                style={{ background: '#0f172a', border: '1px solid #334155', color: '#f8fafc', fontSize: '11.5px', fontWeight: '600', borderRadius: '4px', padding: '2px 4px', width: '100%' }}
+              >
+                <option value="FLOODING_AND_PROPULSION_LOSS">Flooding / Propulsion Loss</option>
+                <option value="ENGINE_FAILURE_DRIFT">Engine Failure / Adrift</option>
+                <option value="CAPSIZING_IMMINENT">Capsizing Imminent</option>
+                <option value="MEDICAL_EVACUATION">Medical Evacuation</option>
+                <option value="MAN_OVERBOARD">Man Overboard</option>
+              </select>
             </div>
           </div>
 
@@ -153,11 +261,12 @@ export default function EmergencyModal({ isOpen, onClose, onTransmitSuccess, exi
             <span className="box-lbl">OFFICIAL GMDSS MAYDAY RELAY TEXT</span>
             <pre className="mayday-pre">
 {`MAYDAY MAYDAY MAYDAY
-THIS IS VESSEL: IND-KL-07-ORCA (CALLSIGN: ORCA-INDIA)
-POSITION: 09°57.93' N, 076°14.55' E (12 NM OFF COCHIN)
+THIS IS VESSEL: ${vesselId} (CALLSIGN: ${callsign})
+POSITION: ${formattedCoords} (${nearestPortLabel})
+NATURE OF DISTRESS: ${distressType.replace(/_/g, ' ')}
 SEVERITY: IMMEDIATE ASSISTANCE REQUIRED
-PERSONS ON BOARD: 4
-SEA STATE: MODERATE SWELL 1.4m · WIND 16 KT`}
+PERSONS ON BOARD: ${crewCount}
+LIVE SEA STATE: ${seaStateDisplay}`}
             </pre>
           </div>
 

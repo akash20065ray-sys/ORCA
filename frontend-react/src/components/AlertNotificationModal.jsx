@@ -27,52 +27,25 @@ export default function AlertNotificationModal({
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [dismissedIds, setDismissedIds] = useState(new Set());
   const [isLoading, setIsLoading] = useState(true);
+  const [fetchError, setFetchError] = useState(null);
 
   useEffect(() => {
     if (!isOpen) return;
     setIsLoading(true);
+    setFetchError(null);
     fetch('/api/alerts/active')
-      .then((res) => res.json())
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
       .then((data) => {
         setIsLoading(false);
-        if (data && data.alerts) {
-          setAlerts(data.alerts);
-        }
+        setAlerts(Array.isArray(data?.alerts) ? data.alerts : []);
       })
       .catch(() => {
         setIsLoading(false);
-        setAlerts([
-          {
-            id: 'ADV-SURGE-01',
-            title: 'Kallakkadal / Swell Surge Warning',
-            severity: 'WARNING',
-            advisory_type: 'HIGH_WAVE',
-            issuing_authority: 'INCOIS Ocean State Forecast',
-            region: 'South Kerala Coast (Kollam to Munambam)',
-            description: 'Low-frequency swell waves reaching 2.2m to 2.8m expected during high tide window. Nearshore skiffs advised to anchor safely.',
-            valid_until: 'Next 24 Hours',
-          },
-          {
-            id: 'ADV-CYC-02',
-            title: 'Deep Depression Squall Advisory',
-            severity: 'CRITICAL',
-            advisory_type: 'CYCLONE',
-            issuing_authority: 'IMD Cyclone Warning Division',
-            region: 'West Central Arabian Sea',
-            description: 'Gale force wind speed 40-50 kts gusting to 60 kts. Total prohibition on deep-sea craft operations.',
-            valid_until: 'Next 48 Hours',
-          },
-          {
-            id: 'ADV-DAMINI-03',
-            title: 'Damini Convective Lightning Advisory',
-            severity: 'ADVISORY',
-            advisory_type: 'SQUALL',
-            issuing_authority: 'IMD Damini Lightning Early Warning',
-            region: 'Coastal Karnataka & Goa',
-            description: 'Severe thunderstorm squalls with cloud-to-water lightning discharges detected in offshore grid.',
-            valid_until: 'Next 6 Hours',
-          },
-        ]);
+        setAlerts([]);
+        setFetchError('Unable to reach live ORCA maritime alert server. Verify connectivity or monitor VHF Ch 16.');
       });
   }, [isOpen]);
 
@@ -319,7 +292,15 @@ export default function AlertNotificationModal({
             </div>
           )}
 
-          {!isLoading && filteredAlerts.length === 0 && (
+          {!isLoading && fetchError && (
+            <div style={{ textAlign: 'center', padding: '32px 20px', color: '#fca5a5', background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.35)', borderRadius: '8px' }}>
+              <AlertTriangle size={32} style={{ color: '#ef4444', margin: '0 auto 10px auto' }} />
+              <div style={{ fontSize: '13.5px', fontWeight: '700', color: '#fecaca' }}>Live Alert Feed Unavailable</div>
+              <p style={{ fontSize: '12px', color: '#fca5a5', marginTop: '4px' }}>{fetchError}</p>
+            </div>
+          )}
+
+          {!isLoading && !fetchError && filteredAlerts.length === 0 && (
             <div style={{ textAlign: 'center', padding: '40px 20px', color: '#94a3b8' }}>
               <CheckCircle2 size={36} style={{ color: '#10b981', margin: '0 auto 10px auto' }} />
               <div style={{ fontSize: '14px', fontWeight: '600', color: '#f1f5f9' }}>
