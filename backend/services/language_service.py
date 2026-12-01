@@ -150,6 +150,96 @@ class LanguageRegistry:
             "unicode_range": (0x0900, 0x097F),
             "tts_voices": ["sa-IN", "hi-IN"]
         },
+        "ne": {
+            "name": "Nepali",
+            "native_name": "नेपाली",
+            "bcp47": "ne-NP",
+            "script": "Devanagari",
+            "script_family": "Indo-Aryan",
+            "unicode_range": (0x0900, 0x097F),
+            "tts_voices": ["ne-NP", "hi-IN"]
+        },
+        "bho": {
+            "name": "Bhojpuri",
+            "native_name": "भोजपुरी",
+            "bcp47": "hi-IN",
+            "script": "Devanagari",
+            "script_family": "Indo-Aryan",
+            "unicode_range": (0x0900, 0x097F),
+            "tts_voices": ["hi-IN"]
+        },
+        "mai": {
+            "name": "Maithili",
+            "native_name": "मैथिली",
+            "bcp47": "hi-IN",
+            "script": "Devanagari",
+            "script_family": "Indo-Aryan",
+            "unicode_range": (0x0900, 0x097F),
+            "tts_voices": ["hi-IN"]
+        },
+        "raj": {
+            "name": "Rajasthani",
+            "native_name": "राजस्थानी",
+            "bcp47": "hi-IN",
+            "script": "Devanagari",
+            "script_family": "Indo-Aryan",
+            "unicode_range": (0x0900, 0x097F),
+            "tts_voices": ["hi-IN"]
+        },
+        "doi": {
+            "name": "Dogri",
+            "native_name": "डोगरी",
+            "bcp47": "hi-IN",
+            "script": "Devanagari",
+            "script_family": "Indo-Aryan",
+            "unicode_range": (0x0900, 0x097F),
+            "tts_voices": ["hi-IN"]
+        },
+        "tcy": {
+            "name": "Tulu",
+            "native_name": "ತುಳು",
+            "bcp47": "kn-IN",
+            "script": "Kannada",
+            "script_family": "Dravidian",
+            "unicode_range": (0x0C80, 0x0CFF),
+            "tts_voices": ["kn-IN"]
+        },
+        "ks": {
+            "name": "Kashmiri",
+            "native_name": "کٲشُر",
+            "bcp47": "ur-IN",
+            "script": "Arabic",
+            "script_family": "Indo-Aryan",
+            "unicode_range": (0x0600, 0x06FF),
+            "tts_voices": ["ur-IN"]
+        },
+        "sd": {
+            "name": "Sindhi",
+            "native_name": "سنڌي",
+            "bcp47": "ur-IN",
+            "script": "Arabic",
+            "script_family": "Indo-Aryan",
+            "unicode_range": (0x0600, 0x06FF),
+            "tts_voices": ["ur-IN"]
+        },
+        "mni": {
+            "name": "Manipuri (Meitei)",
+            "native_name": "ꯃꯩꯇꯩꯂꯣꯟ",
+            "bcp47": "bn-IN",
+            "script": "Meitei",
+            "script_family": "Sino-Tibetan",
+            "unicode_range": (0xABC0, 0xABFF),
+            "tts_voices": ["bn-IN", "en-IN"]
+        },
+        "sat": {
+            "name": "Santali",
+            "native_name": "ᱥᱟᱱᱛᱟᱲᱤ",
+            "bcp47": "hi-IN",
+            "script": "Ol Chiki",
+            "script_family": "Austroasiatic",
+            "unicode_range": (0x1C50, 0x1C7F),
+            "tts_voices": ["hi-IN", "bn-IN"]
+        },
         "si": {
             "name": "Sinhala",
             "native_name": "සිංහල",
@@ -222,7 +312,9 @@ class LanguageService:
         "kannada": (0x0C80, 0x0CFF),
         "malayalam": (0x0D00, 0x0D7F),
         "sinhala": (0x0D80, 0x0DFF),
-        "arabic_urdu": (0x0600, 0x06FF)
+        "arabic_urdu": (0x0600, 0x06FF),
+        "meitei": (0xABC0, 0xABFF),
+        "ol_chiki": (0x1C50, 0x1C7F),
     }
 
     # Distinct Marathi markers (Devanagari)
@@ -403,12 +495,22 @@ class LanguageService:
         "gu": "gujarati",
         "ml": "malayalam",
         "kn": "kannada",
+        "tcy": "kannada",
         "bn": "bengali",
         "or": "odia",
         "pa": "gurmukhi",
         "ur": "arabic_urdu",
+        "ks": "arabic_urdu",
+        "sd": "arabic_urdu",
         "as": "bengali",
         "sa": "devanagari",
+        "ne": "devanagari",
+        "bho": "devanagari",
+        "mai": "devanagari",
+        "raj": "devanagari",
+        "doi": "devanagari",
+        "mni": "meitei",
+        "sat": "ol_chiki",
         "si": "sinhala",
         "ar": "arabic_urdu",
         "fr": "latin",
@@ -453,6 +555,39 @@ class LanguageService:
         tokens = re.findall(r"\b\w+\b", cleaned.lower())
         raw_words = re.findall(r"\S+", cleaned)
 
+        # 0. Explicit English phrasing requesting a specific target language ("in Tamil", "in Tulu", etc.)
+        explicit_map = [
+            (r"\b(in marathi|marathi me|मराठीत|मराठी मध्ये)\b", "mr"),
+            (r"\b(in hindi|hindi me|hindi mein|हिन्दी में|हिंदी में)\b", "hi"),
+            (r"\b(in tamil|தமிழில்)\b", "ta"),
+            (r"\b(in malayalam|മലയാളത്തിൽ)\b", "ml"),
+            (r"\b(in telugu|తెలుగులో)\b", "te"),
+            (r"\b(in gujarati|ગુજરાતીમાં)\b", "gu"),
+            (r"\b(in bengali|in bangla|বাংলায়)\b", "bn"),
+            (r"\b(in kannada|ಕನ್ನಡದಲ್ಲಿ)\b", "kn"),
+            (r"\b(in odia|in oriya|ଓଡ଼ିଆରେ)\b", "or"),
+            (r"\b(in punjabi|ਪੰਜਾਬੀ ਵਿੱਚ)\b", "pa"),
+            (r"\b(in assamese|অসমীয়াত)\b", "as"),
+            (r"\b(in konkani|कोंकणींत)\b", "kok"),
+            (r"\b(in urdu)\b", "ur"),
+            (r"\b(in sanskrit)\b", "sa"),
+            (r"\b(in nepali)\b", "ne"),
+            (r"\b(in bhojpuri)\b", "bho"),
+            (r"\b(in maithili)\b", "mai"),
+            (r"\b(in rajasthani|in marwari)\b", "raj"),
+            (r"\b(in dogri)\b", "doi"),
+            (r"\b(in tulu)\b", "tcy"),
+            (r"\b(in kashmiri)\b", "ks"),
+            (r"\b(in sindhi)\b", "sd"),
+            (r"\b(in manipuri|in meitei)\b", "mni"),
+            (r"\b(in santali|in santhali)\b", "sat"),
+            (r"\b(in hinglish)\b", "hinglish"),
+        ]
+        low_clean = cleaned.lower()
+        for pat, code in explicit_map:
+            if re.search(pat, low_clean):
+                return code, 0.96
+
         # 1. Script Character Counting across all Indian scripts
         script_counts = {script: 0 for script in self.SCRIPT_RANGES}
         latin_count = 0
@@ -471,12 +606,19 @@ class LanguageService:
                 if ("a" <= ch <= "z") or ("A" <= ch <= "Z"):
                     latin_count += 1
 
-        # 2. Devanagari Analysis: Hindi vs Marathi vs Konkani
+        # 2. Devanagari Analysis: Hindi vs Marathi vs Konkani vs Bhojpuri vs Maithili vs Nepali
         devanagari_count = script_counts["devanagari"]
         if devanagari_count > 0 and devanagari_count >= (latin_count * 0.4):
             marathi_score = 0
             hindi_score = 0
             konkani_score = 0
+            bhojpuri_score = 0
+            maithili_score = 0
+            nepali_score = 0
+
+            bhojpuri_markers = {"बा", "बाटे", "बानी", "बाड़ें", "रउआ", "हमनी", "कइसन", "केतना", "मछरी", "समुन्दर", "काहे", "लहरिया"}
+            maithili_markers = {"अछि", "छै", "छल", "हमरा", "अहाँ", "केना", "कतेक", "माछ"}
+            nepali_markers = {"छ", "छन्", "छु", "थियो", "तपाईं", "हाम्रो", "कसरी", "कति", "माछा", "छाल"}
 
             for word in raw_words:
                 clean_w = word.strip(".,!?;:\"'()[]{}।॥-_ \t\n\r")
@@ -488,6 +630,12 @@ class LanguageService:
                     marathi_score += 1
                 if clean_w in self.HINDI_MARKERS:
                     hindi_score += 2
+                if clean_w in bhojpuri_markers:
+                    bhojpuri_score += 3
+                if clean_w in maithili_markers:
+                    maithili_score += 3
+                if clean_w in nepali_markers:
+                    nepali_score += 3
 
             # The character 'ळ' (U+0933) is used in Marathi and Konkani, never standard Hindi.
             if "ळ" in cleaned:
@@ -509,24 +657,33 @@ class LanguageService:
                 "मछली पकड़ने", "क्या है", "के बारे में", "बताओ", "जानकारी दीजिए", "कैसा होता है", "क्यों होता है"
             ]):
                 hindi_score += 4
+            if any(p in cleaned for p in ["का हाल बा", "कइसन बा", "केतना बा", "मछरी पकड़े"]):
+                bhojpuri_score += 5
+            if any(p in cleaned for p in ["केना अछि", "की हाल अछि", "माछ पकड़बाक"]):
+                maithili_score += 5
+            if any(p in cleaned for p in ["कस्तो छ", "के छ", "कति छ", "समुद्री मौसम"]):
+                nepali_score += 5
 
-            if konkani_score > marathi_score and konkani_score > hindi_score:
-                confidence = min(0.99, 0.80 + (konkani_score * 0.05))
-                return "kok", confidence
-            elif marathi_score > hindi_score and marathi_score >= konkani_score:
-                confidence = min(0.99, 0.78 + (marathi_score * 0.05))
-                return "mr", confidence
-            elif hindi_score > marathi_score and hindi_score > konkani_score:
-                confidence = min(0.99, 0.78 + (hindi_score * 0.05))
-                return "hi", confidence
+            scores = {
+                "kok": konkani_score,
+                "mr": marathi_score,
+                "hi": hindi_score,
+                "bho": bhojpuri_score,
+                "mai": maithili_score,
+                "ne": nepali_score,
+            }
+            best_lang, best_score = max(scores.items(), key=lambda kv: kv[1])
+            if best_score > 0:
+                confidence = min(0.99, 0.78 + (best_score * 0.05))
+                return best_lang, confidence
             else:
                 # Disambiguate short query using context
-                if conversation_context and conversation_context.get("last_detected_language") in ("mr", "hi", "kok"):
+                if conversation_context and conversation_context.get("last_detected_language") in ("mr", "hi", "kok", "bho", "mai", "ne"):
                     return conversation_context["last_detected_language"], 0.85
                 # Default Devanagari fallback is Hindi
                 return "hi", 0.75
 
-        # 3. Direct 1-to-1 Indic Scripts (Zero-ambiguity scripts)
+        # 3. Direct 1-to-1 Indic Scripts (Zero-ambiguity scripts + Bengali/Assamese split)
         script_to_lang = {
             "malayalam": "ml",
             "kannada": "kn",
@@ -536,12 +693,19 @@ class LanguageService:
             "bengali": "bn",
             "odia": "or",
             "gurmukhi": "pa",
-            "arabic_urdu": "ur"
+            "arabic_urdu": "ur",
+            "meitei": "mni",
+            "ol_chiki": "sat",
         }
 
         for script_name, lang_code in script_to_lang.items():
             cnt = script_counts[script_name]
             if cnt > 0 and cnt >= (latin_count * 0.35):
+                if script_name == "bengali":
+                    # Assamese uses distinctive letters ৰ (U+09F0) and ৱ (U+09F1) and Assamese lexical markers
+                    assamese_markers = {"অসম", "সাগৰ", "ঢৌ", "বতাহ", "কিমান", "নমস্কাৰ", "কেনেকুৱা", "মাছ", "সতৰ্কবাণী", "কৰিব", "হব", "আছে নে"}
+                    if ("ৰ" in cleaned or "ৱ" in cleaned) or any(m in cleaned for m in assamese_markers):
+                        return "as", 0.98
                 return lang_code, 0.98
 
         # 4. Latin Script: English vs Romanized Marathi vs Hinglish / Romanized Indic
@@ -555,28 +719,43 @@ class LanguageService:
 
             # Check for Romanized regional Indic languages
             tamil_hits = sum(1 for token in tokens if token in self.TAMIL_ROMANIZED_WORDS)
-            if tamil_hits >= 2 or any(p in text_lower for p in ["turai mugam", "alaygalin uyaram", "meen birika", "sella lama", "epdi irukku", "kadal alai"]):
+            if tamil_hits >= 2 or any(p in text_lower for p in ["turai mugam", "alaygalin uyaram", "meen birika", "sella lama", "epdi irukku", "epdi irukinga", "kadal alai", "vanakkam", "vannakam"]):
                 return "ta", min(0.98, 0.80 + (tamil_hits * 0.05))
 
             telugu_hits = sum(1 for token in tokens if token in self.TELUGU_ROMANIZED_WORDS)
-            if telugu_hits >= 2 or any(p in text_lower for p in ["alala etthu", "chepala vetaku", "vellavacha", "samudramlo"]):
+            if telugu_hits >= 2 or any(p in text_lower for p in ["alala etthu", "chepala vetaku", "vellavacha", "samudramlo", "ela unnaru", "bagunnara"]):
                 return "te", min(0.98, 0.80 + (telugu_hits * 0.05))
 
             malayalam_hits = sum(1 for token in tokens if token in self.MALAYALAM_ROMANIZED_WORDS)
-            if malayalam_hits >= 2 or any(p in text_lower for p in ["thiramaalakalude uyaram", "kadalil pokunnathu", "surakshithamaano", "theerathu thiramaala"]):
+            if malayalam_hits >= 2 or any(p in text_lower for p in ["thiramaalakalude uyaram", "kadalil pokunnathu", "surakshithamaano", "theerathu thiramaala", "sugamano", "enthu vishesham"]):
                 return "ml", min(0.98, 0.80 + (malayalam_hits * 0.05))
 
             kannada_hits = sum(1 for token in tokens if token in self.KANNADA_ROMANIZED_WORDS)
-            if kannada_hits >= 2 or any(p in text_lower for p in ["alegala etthara", "meenugarikege hoguvudu", "surakshitave", "karavaliyalli"]):
+            if kannada_hits >= 2 or any(p in text_lower for p in ["alegala etthara", "meenugarikege hoguvudu", "surakshitave", "karavaliyalli", "namaskara", "hegiddira", "chennagiddira"]):
                 return "kn", min(0.98, 0.80 + (kannada_hits * 0.05))
 
             gujarati_hits = sum(1 for token in tokens if token in self.GUJARATI_ROMANIZED_WORDS)
-            if gujarati_hits >= 2 or any(p in text_lower for p in ["moja ketla", "ketla uncha", "machhimari mate", "salamat che"]):
+            if gujarati_hits >= 2 or any(p in text_lower for p in ["moja ketla", "ketla uncha", "machhimari mate", "salamat che", "kem cho", "kem chho", "majama"]):
                 return "gu", min(0.98, 0.80 + (gujarati_hits * 0.05))
 
             bengali_hits = sum(1 for token in tokens if token in self.BENGALI_ROMANIZED_WORDS)
-            if bengali_hits >= 2 or any(p in text_lower for p in ["shomudrer dheu", "mach dhorte", "jaowa nirapod"]):
+            if bengali_hits >= 2 or any(p in text_lower for p in ["shomudrer dheu", "mach dhorte", "jaowa nirapod", "nomoshkar", "kemon acho", "kemon achen"]):
                 return "bn", min(0.98, 0.80 + (bengali_hits * 0.05))
+
+            if any(p in text_lower for p in ["nomoskar", "kenekuwa", "bhal ne", "sagorer dhou"]):
+                return "as", 0.92
+            if any(p in text_lower for p in ["kemiti achanti", "kemiti acha", "bhala achi", "samudra lahadi"]):
+                return "or", 0.92
+            if any(p in text_lower for p in ["sat sri akal", "ki haal hai", "tusi kiven ho", "samundar di"]):
+                return "pa", 0.92
+            if any(p in text_lower for p in ["ka haal ba", "kaisan ba", "ketna ba", "machhari pakde"]):
+                return "bho", 0.92
+            if any(p in text_lower for p in ["koso asa", "kashi asa", "dev borem korum", "daryant"]):
+                return "kok", 0.92
+            if any(p in text_lower for p in ["khurumjari", "kumdana", "nangbu"]):
+                return "mni", 0.92
+            if any(p in text_lower for p in ["assalamualaikum", "wa alaikum", "khuda hafiz", "adaab"]):
+                return "ur", 0.90
 
             hinglish_hits = 0
             for token in tokens:
@@ -613,6 +792,8 @@ class LanguageService:
         if not lang:
             return "en"
         lang = lang.lower().strip()
+        if lang in ("auto", "detect", "automatic"):
+            return "auto"
         alias_map = {
             "english": "en",
             "hindi": "hi",
@@ -623,9 +804,11 @@ class LanguageService:
             "kannada": "kn",
             "gujarati": "gu",
             "bengali": "bn",
+            "bangla": "bn",
             "odia": "or",
             "oriya": "or",
             "punjabi": "pa",
+            "panjabi": "pa",
             "urdu": "ur",
             "kok": "kok",
             "gom": "kok",
@@ -634,14 +817,82 @@ class LanguageService:
             "hi-latn": "hinglish",
             "hindi-english": "hinglish",
             "assamese": "as",
+            "asamiya": "as",
             "sanskrit": "sa",
+            "nepali": "ne",
+            "bhojpuri": "bho",
+            "maithili": "mai",
+            "rajasthani": "raj",
+            "marwari": "raj",
+            "dogri": "doi",
+            "tulu": "tcy",
+            "kashmiri": "ks",
+            "sindhi": "sd",
+            "manipuri": "mni",
+            "meitei": "mni",
+            "meeteilon": "mni",
+            "santali": "sat",
+            "santhali": "sat",
             "sinhala": "si",
             "arabic": "ar",
             "french": "fr",
             "portuguese": "pt",
-            "auto": "auto"
+            "auto": "auto",
         }
-        return alias_map.get(lang, lang if lang in self.registry else "en")
+        if lang in alias_map:
+            return alias_map[lang]
+        base = lang.split("-")[0].split("_")[0]
+        if base in alias_map:
+            return alias_map[base]
+        if base in self.registry:
+            return base
+        return lang if lang in self.registry else "en"
+
+    def looks_like_standard_english(self, text: str) -> bool:
+        """
+        Returns True when incoming Latin-script text contains standard English vocabulary/syntax
+        without Indic scripts or Romanized regional markers. Prevents prior regional chat history
+        from overriding an English turn.
+        """
+        if not text or not text.strip():
+            return False
+        for ch in text:
+            code = ord(ch)
+            for start, end in self.SCRIPT_RANGES.values():
+                if start <= code <= end:
+                    return False
+
+        tokens = re.findall(r"\b[a-z]+\b", text.lower())
+        if not tokens:
+            return False
+
+        indic_roman_sets = (
+            self.MARATHI_ROMANIZED_WORDS
+            | self.TAMIL_ROMANIZED_WORDS
+            | self.TELUGU_ROMANIZED_WORDS
+            | self.MALAYALAM_ROMANIZED_WORDS
+            | self.KANNADA_ROMANIZED_WORDS
+            | self.GUJARATI_ROMANIZED_WORDS
+            | self.BENGALI_ROMANIZED_WORDS
+            | (self.HINGLISH_INDIC_WORDS - {"me", "to", "in", "no", "ho"})
+        )
+        if any(tok in indic_roman_sets for tok in tokens):
+            return False
+        low = text.lower()
+        if re.search(r"\b(samudra|paani|khatra|barish|hawa|darya|hindi|marathi)\s+me\b|\bme\s+(kya|kitna|kitni|kaisa|kaisi|batao|dikhao|hai)\b", low):
+            return False
+
+        common_en = self.ENGLISH_NATIVE_MARKERS | {
+            "i", "me", "my", "you", "your", "we", "they", "it", "this", "that", "these", "those",
+            "am", "is", "are", "was", "were", "be", "can", "could", "will", "would", "should",
+            "do", "does", "did", "have", "has", "had", "how", "why", "when", "where", "who", "which",
+            "tell", "show", "give", "explain", "about", "for", "from", "into", "with", "without",
+            "tomorrow", "now", "please", "thank", "thanks", "hello", "hi", "hey", "ok", "okay", "yes", "no",
+            "route", "routes", "distance", "fuel", "pfz", "fish", "safety", "risk", "alert", "alerts",
+            "tide", "tides", "cyclone", "sst", "chlorophyll", "swell", "harbor", "harbour", "boat", "ship",
+            "orca", "project", "more", "details", "english",
+        }
+        return any(tok in common_en for tok in tokens)
 
     def get_language_name(self, lang_code: str) -> str:
         """Returns the human-readable English name with native script."""
@@ -657,6 +908,10 @@ class LanguageService:
 
     def get_all_supported_languages(self) -> Dict[str, Dict[str, Any]]:
         """Returns registry of all supported Indian regional languages."""
+        return self.registry
+
+    def get_supported_languages(self) -> Dict[str, Dict[str, Any]]:
+        """Alias for get_all_supported_languages."""
         return self.registry
 
     def validate_language_match(self, response_text: str, target_language: str) -> bool:

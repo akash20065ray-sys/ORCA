@@ -31,12 +31,18 @@ class ChatRequest(BaseModel):
 class VoiceChatRequest(BaseModel):
     transcript: Optional[str] = None
     audio_base64: Optional[str] = None
+    mime_type: Optional[str] = "audio/webm"
     session_id: Optional[str] = None
     latitude: Optional[float] = None
     longitude: Optional[float] = None
     location_name: Optional[str] = None
     language: Optional[str] = "auto"
     chat_history: Optional[List[Dict[str, Any]]] = None
+
+class TranscribeAudioRequest(BaseModel):
+    audio_base64: str
+    mime_type: Optional[str] = "audio/webm"
+    language: Optional[str] = "auto"
 
 @router.post("", response_model=OrchestrationResult)
 async def process_chat_query(req: ChatRequest):
@@ -183,6 +189,22 @@ async def stream_chat_query(req: ChatRequest):
 
     return StreamingResponse(sse_event_generator(), media_type="text/event-stream")
 
+@router.post("/transcribe")
+async def transcribe_voice_audio(req: TranscribeAudioRequest) -> Dict[str, Any]:
+    """
+    Transcribes recorded voice audio directly into the spoken language's authentic native script
+    (e.g., Hindi speech -> Devanagari Hindi directly, Marathi -> Devanagari, Tamil -> Tamil, English -> English).
+    """
+    if not req.audio_base64 or not req.audio_base64.strip():
+        raise HTTPException(status_code=400, detail="Audio payload cannot be empty.")
+    from backend.utils.llm_client import llm_client
+    res = llm_client.transcribe_audio(
+        audio_base64=req.audio_base64,
+        mime_type=req.mime_type or "audio/webm",
+        language_hint=req.language or "auto",
+    )
+    return res
+
 @router.post("/voice")
 async def process_voice_chat(req: VoiceChatRequest):
     """Accepts voice transcript or audio query and produces marine speech-ready output."""
@@ -190,10 +212,17 @@ async def process_voice_chat(req: VoiceChatRequest):
     if not raw_query and not req.audio_base64:
         raise HTTPException(status_code=400, detail="Voice query text or audio must be provided.")
     
-    # If raw query was extracted via Web Speech API in frontend
+    # Transcribe audio directly via Gemini multimodal when raw transcript is absent
     if not raw_query and req.audio_base64:
-        # Fallback transcript for demonstration audio stream
-        raw_query = "What is the current sea state and wind advisory near Kochi?"
+        from backend.utils.llm_client import llm_client
+        t_res = llm_client.transcribe_audio(
+            audio_base64=req.audio_base64,
+            mime_type=req.mime_type or "audio/webm",
+            language_hint=req.language or "auto",
+        )
+        raw_query = (t_res.get("transcript") or "").strip()
+        if not raw_query:
+            raise HTTPException(status_code=422, detail="Could not transcribe spoken audio cleanly. Please try again.")
 
     user_coords = None
     if req.latitude is not None and req.longitude is not None:
@@ -276,9 +305,10 @@ async def delete_chat_session(session_id: str) -> Dict[str, Any]:
 async def get_supported_languages() -> Dict[str, Any]:
     """Returns the comprehensive registry of supported Indic and English maritime languages."""
     from backend.services.language_service import language_service
+    langs = language_service.get_all_supported_languages()
     return {
         "status": "success",
-        "languages": language_service.get_supported_languages(),
-        "total_languages": len(language_service.get_supported_languages())
+        "languages": langs,
+        "total_languages": len(langs)
     }
 

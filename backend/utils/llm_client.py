@@ -90,10 +90,11 @@ class LLMClient:
         # Google Gemini
         self.gemini_key = settings.GEMINI_API_KEY
         self.gemini_model = settings.DEFAULT_GEMINI_MODEL
+        self.gemini_synthesis_model = getattr(settings, "DEFAULT_GEMINI_SYNTHESIS_MODEL", self.gemini_model)
         if self.gemini_key:
-            logger.info(f"Configured Google Gemini with model: {self.gemini_model}")
+            logger.info(f"Configured Google Gemini (Planner: {self.gemini_model}, Synthesis: {self.gemini_synthesis_model})")
 
-        self.timeout = getattr(settings, "LLM_TIMEOUT_SECONDS", 15.0)
+        self.timeout = getattr(settings, "LLM_TIMEOUT_SECONDS", 12.0)
         self._gemini_cooldown_until = 0.0
         self._sarvam_cooldown_until = 0.0
         self._claude_cooldown_until = 0.0
@@ -121,21 +122,37 @@ class LLMClient:
         clean_text = text.strip()
         lower_text = clean_text.lower()
 
-        # 1. Explicit Language Instructions in query
-        if re.search(r'(marathi|in\s+marathi|मराठी|मराठीत|मराठीमध्ये|मराठी\s+मध्ये|marathit|marathitil)', lower_text):
-            return "mr", "Marathi"
-        if re.search(r'\b(hindi\s+mein|in\s+hindi|हिंदी\s+में|hindi\s+me|hindi\s+karo)\b', lower_text):
-            return "hi", "Hindi"
-        if re.search(r'\b(tamil\s+la|in\s+tamil|தமிழில்|tamilil)\b', lower_text):
-            return "ta", "Tamil"
-        if re.search(r'\b(malayalam\s+il|in\s+malayalam|മലയാളത്തിൽ)\b', lower_text):
-            return "ml", "Malayalam"
-        if re.search(r'\b(bengali\s+te|in\s+bengali|বাংলায়|bangla\s+te)\b', lower_text):
-            return "bn", "Bengali"
-        if re.search(r'\b(gujarati\s+ma|in\s+gujarati|ગુજરાતીમાં)\b', lower_text):
-            return "gu", "Gujarati"
-        if re.search(r'\b(telugu\s+lo|in\s+telugu|తెలుగులో)\b', lower_text):
-            return "te", "Telugu"
+        # 1. Explicit Language Instructions in query (all Indian regional + coastal languages)
+        explicit_patterns = [
+            (r'(marathi|in\s+marathi|मराठी|मराठीत|मराठीमध्ये|मराठी\s+मध्ये|marathit|marathitil)', "mr", "Marathi"),
+            (r'\b(hindi\s+mein|in\s+hindi|हिंदी\s+में|हिन्दी\s+में|hindi\s+me|hindi\s+karo)\b', "hi", "Hindi"),
+            (r'\b(tamil\s+la|in\s+tamil|தமிழில்|tamilil)\b', "ta", "Tamil"),
+            (r'\b(malayalam\s+il|in\s+malayalam|മലയാളത്തിൽ)\b', "ml", "Malayalam"),
+            (r'\b(bengali\s+te|in\s+bengali|in\s+bangla|বাংলায়|bangla\s+te)\b', "bn", "Bengali"),
+            (r'\b(gujarati\s+ma|in\s+gujarati|ગુજરાતીમાં)\b', "gu", "Gujarati"),
+            (r'\b(telugu\s+lo|in\s+telugu|తెలుగులో)\b', "te", "Telugu"),
+            (r'\b(kannada\s+alli|in\s+kannada|ಕನ್ನಡದಲ್ಲಿ)\b', "kn", "Kannada"),
+            (r'\b(in\s+odia|in\s+oriya|ଓଡ଼ିଆରେ)\b', "or", "Odia"),
+            (r'\b(in\s+punjabi|ਪੰਜਾਬੀ\s+ਵਿੱਚ)\b', "pa", "Punjabi"),
+            (r'\b(in\s+assamese|অসমীয়াত)\b', "as", "Assamese"),
+            (r'\b(in\s+konkani|कोंकणीत)\b', "kok", "Konkani"),
+            (r'\b(in\s+urdu|اردو\s+میں)\b', "ur", "Urdu"),
+            (r'\b(in\s+bhojpuri|भोजपुरी\s+में)\b', "bho", "Bhojpuri"),
+            (r'\b(in\s+maithili|मैथिली\s+में)\b', "mai", "Maithili"),
+            (r'\b(in\s+nepali|नेपालीमा)\b', "ne", "Nepali"),
+            (r'\b(in\s+tulu)\b', "tcy", "Tulu"),
+            (r'\b(in\s+rajasthani)\b', "raj", "Rajasthani"),
+            (r'\b(in\s+kashmiri)\b', "ks", "Kashmiri"),
+            (r'\b(in\s+manipuri|in\s+meitei)\b', "mni", "Manipuri (Meitei)"),
+            (r'\b(in\s+santali|in\s+santhali)\b', "sat", "Santali"),
+            (r'\b(in\s+sindhi)\b', "sd", "Sindhi"),
+            (r'\b(in\s+dogri)\b', "doi", "Dogri"),
+            (r'\b(in\s+sanskrit)\b', "sa", "Sanskrit"),
+            (r'\b(in\s+hinglish)\b', "hinglish", "Hinglish"),
+        ]
+        for pat, code, name in explicit_patterns:
+            if re.search(pat, lower_text):
+                return code, name
 
         # 2. Use our specialized high-precision language_service
         try:
@@ -299,60 +316,125 @@ class LLMClient:
         prompt: str,
         system_prompt: str = "",
         as_json: bool = False,
-        media_part: Optional[Dict[str, Any]] = None
+        media_part: Optional[Dict[str, Any]] = None,
+        chat_history: Optional[List[Dict[str, Any]]] = None,
+        preferred_model: Optional[str] = None,
+        temperature: float = 0.2
     ) -> Optional[str]:
-        """Invokes Google Gemini with circuit-breaker protection and optional multimodal vision."""
+        """Invokes Google Gemini as primary engine with multi-model resilience, multi-turn history, and optional vision."""
         if not self.gemini_key or time.time() < self._gemini_cooldown_until:
             return None
-        try:
-            import httpx
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.gemini_model}:generateContent?key={self.gemini_key}"
-            
-            full_prompt = f"{system_prompt}\n\n{prompt}" if system_prompt else prompt
+
+        import httpx
+
+        # Candidate model cascade so transient 503s never stall responses
+        raw_candidates = [
+            preferred_model or (self.gemini_model if as_json else self.gemini_synthesis_model),
+            self.gemini_model,
+            "gemini-3.1-flash-lite-preview",
+            "gemini-flash-lite-latest",
+        ]
+        candidate_models: List[str] = []
+        for m in raw_candidates:
+            if m and m not in candidate_models:
+                candidate_models.append(m)
+
+        contents: List[Dict[str, Any]] = []
+        if chat_history:
+            for msg in chat_history[-6:]:
+                content = (msg.get("content") or "").strip()
+                if not content:
+                    continue
+                role = "model" if msg.get("role") == "assistant" else "user"
+                contents.append({"role": role, "parts": [{"text": content[:1500]}]})
+
+        user_text = prompt
+        if as_json:
+            user_text += "\n\nCRITICAL: Respond ONLY with valid, raw JSON. Do not include markdown code fences (```json), preamble, or commentary."
+
+        current_parts: List[Dict[str, Any]] = [{"text": user_text}]
+        if media_part:
+            current_parts.append(media_part)
+        contents.append({"role": "user", "parts": current_parts})
+
+        payload: Dict[str, Any] = {"contents": contents}
+        if system_prompt:
+            sys_text = system_prompt
             if as_json:
-                full_prompt += "\n\nCRITICAL: Respond ONLY with valid, raw JSON. Do not include markdown code fences (```json), preamble, or commentary."
+                sys_text += "\n\nRespond ONLY with raw valid JSON."
+            payload["systemInstruction"] = {"parts": [{"text": sys_text}]}
 
-            parts: List[Dict[str, Any]] = [{"text": full_prompt}]
-            if media_part:
-                parts.append(media_part)
+        gen_cfg: Dict[str, Any] = {"temperature": 0.1 if as_json else temperature}
+        if as_json:
+            gen_cfg["responseMimeType"] = "application/json"
+        payload["generationConfig"] = gen_cfg
 
-            payload: Dict[str, Any] = {
-                "contents": [{"parts": parts}]
-            }
-            if as_json:
-                payload["generationConfig"] = {"responseMimeType": "application/json"}
+        timeout_s = max(float(self.timeout), 10.0)
+        for idx, model_name in enumerate(candidate_models):
+            try:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={self.gemini_key}"
+                req_timeout = timeout_s if idx == 0 else min(timeout_s, 8.0)
+                with httpx.Client(timeout=httpx.Timeout(req_timeout, connect=3.0, read=req_timeout, write=3.0)) as client:
+                    res = client.post(url, json=payload)
+                    if res.status_code == 200:
+                        data = res.json()
+                        candidates = data.get("candidates", [])
+                        if candidates:
+                            content_parts = candidates[0].get("content", {}).get("parts", [])
+                            # Prefer non-thought text part if present
+                            texts = [p.get("text", "") for p in content_parts if p.get("text") and not p.get("thought")]
+                            if not texts:
+                                texts = [p.get("text", "") for p in content_parts if p.get("text")]
+                            joined = "\n".join(texts).strip()
+                            if joined:
+                                return joined
+                    elif res.status_code in [429, 503, 404]:
+                        logger.warning(f"Gemini model '{model_name}' unavailable ({res.status_code}); trying next Gemini model.")
+                        continue
+                    elif res.status_code in [401, 403]:
+                        self._gemini_cooldown_until = time.time() + 60.0
+                        logger.warning(f"Gemini auth error ({res.status_code}): {res.text[:120]}")
+                        break
+                    else:
+                        logger.warning(f"Gemini model '{model_name}' returned {res.status_code}: {res.text[:120]}")
+            except Exception as e:
+                logger.warning(f"Gemini model '{model_name}' request error ({e}); trying fallback.")
+                continue
 
-            with httpx.Client(timeout=httpx.Timeout(2.5, connect=1.0, read=2.0, write=1.0)) as client:
-                res = client.post(url, json=payload)
-                if res.status_code == 200:
-                    data = res.json()
-                    candidates = data.get("candidates", [])
-                    if candidates:
-                        content_parts = candidates[0].get("content", {}).get("parts", [])
-                        if content_parts:
-                            return content_parts[0].get("text", "").strip()
-                elif res.status_code in [429, 503]:
-                    self._gemini_cooldown_until = time.time() + 300.0
-                    logger.warning(f"Gemini API rate limit ({res.status_code}). Activated 5m cooldown.")
-                else:
-                    self._gemini_cooldown_until = time.time() + 300.0
-                    logger.warning(f"Gemini API returned status {res.status_code}: {res.text[:120]}")
-        except Exception as e:
-            self._gemini_cooldown_until = time.time() + 1800.0
-            logger.warning(f"Gemini API timed out or network error ({e}). Activated 30m cooldown.")
+        # Short 15s cooldown only if all Gemini models failed
+        self._gemini_cooldown_until = time.time() + 15.0
         return None
 
     def generate_json(
         self,
         system_prompt: str,
         user_prompt: str,
-        media_part: Optional[Dict[str, Any]] = None
+        media_part: Optional[Dict[str, Any]] = None,
+        chat_history: Optional[List[Dict[str, Any]]] = None
     ) -> Dict[str, Any]:
         """
-        Requests structured JSON from cloud AI providers with ultra-fast circuit breakers:
-        Sarvam AI (1s) -> Gemini (2s) -> Groq -> OpenAI -> Claude -> Local Deterministic Engine.
+        Requests structured JSON from cloud AI providers (Gemini Primary -> Sarvam -> Groq -> OpenAI -> Claude -> Local Heuristic).
         """
-        # 1. Sarvam AI (Fastest verified active Indic model ~1.0s)
+        # 1. Google Gemini Primary (Fast Flash Lite for structured JSON ~1.5s)
+        if self.gemini_key and time.time() >= self._gemini_cooldown_until:
+            raw = self._call_gemini(
+                user_prompt,
+                system_prompt=system_prompt,
+                as_json=True,
+                media_part=media_part,
+                chat_history=chat_history,
+                preferred_model=self.gemini_model,
+                temperature=0.1,
+            )
+            if raw:
+                try:
+                    clean_raw = re.sub(r"^```(?:json)?\n?", "", raw.strip())
+                    clean_raw = re.sub(r"\n?```$", "", clean_raw)
+                    return json.loads(clean_raw.strip())
+                except Exception as e:
+                    logger.warning(f"Failed to parse Gemini JSON: {e}")
+
+        # 2. Sarvam AI Fallback
         if self.sarvam_key and time.time() >= self._sarvam_cooldown_until:
             raw = self._call_sarvam(user_prompt, system_prompt=system_prompt, as_json=True)
             if raw:
@@ -362,17 +444,6 @@ class LLMClient:
                     return json.loads(clean_raw.strip())
                 except Exception as e:
                     logger.warning(f"Failed to parse Sarvam JSON: {e}")
-
-        # 2. Gemini (Secondary with strict 2.5s timeout)
-        if self.gemini_key and time.time() >= self._gemini_cooldown_until:
-            raw = self._call_gemini(user_prompt, system_prompt=system_prompt, as_json=True, media_part=media_part)
-            if raw:
-                try:
-                    clean_raw = re.sub(r"^```(?:json)?\n?", "", raw.strip())
-                    clean_raw = re.sub(r"\n?```$", "", clean_raw)
-                    return json.loads(clean_raw.strip())
-                except Exception as e:
-                    logger.warning(f"Failed to parse Gemini JSON: {e}")
 
         # 3. Groq (Llama 3.3)
         if self.groq_key:
@@ -415,31 +486,53 @@ class LLMClient:
         system_prompt: str,
         user_prompt: str,
         media_part: Optional[Dict[str, Any]] = None,
-        target_language_name: Optional[str] = None
+        target_language_name: Optional[str] = None,
+        chat_history: Optional[List[Dict[str, Any]]] = None,
+        temperature: float = 0.2
     ) -> str:
         """
         Generates natural language synthesis grounded in structured data and multimodal assets.
-        Prioritizes Sarvam AI (1s response) -> Gemini (2.5s cap) -> Groq -> OpenAI -> Claude.
-        Enforces native script generation for all Indian regional languages.
+        Prioritizes Google Gemini -> Sarvam AI -> Groq -> OpenAI -> Claude.
+        Enforces native script generation for all Indian regional and international languages.
         """
-        is_indic = target_language_name and target_language_name.lower() not in ("english", "en", "")
-        if is_indic:
+        is_non_english = target_language_name and target_language_name.lower() not in ("english", "en", "", "auto", "auto detect")
+        if is_non_english:
+            if target_language_name.lower() == "hinglish":
+                system_prompt += (
+                    "\n\nCRITICAL INSTRUCTION: Respond naturally in Hinglish (Hindi written in clean Latin/Roman script blended with simple English marine terms like wave, wind, knot, PFZ)."
+                )
+            else:
+                system_prompt += (
+                    f"\n\nCRITICAL INSTRUCTION: You MUST write your ENTIRE response exclusively in {target_language_name} "
+                    f"using its authentic native script (e.g., Devanagari for Marathi/Hindi/Konkani/Bhojpuri/Maithili/Nepali/Sanskrit/Dogri, தமிழ் for Tamil, മലയാളം for Malayalam, "
+                    f"తెలుగు for Telugu, বাংলা for Bengali, অসমীয়া for Assamese, ગુજરાતી for Gujarati, ಕನ್ನಡ for Kannada/Tulu, ଓଡ଼ିଆ for Odia, ਪੰਜਾਬੀ for Punjabi, اردو for Urdu/Kashmiri/Sindhi, ꯃꯩꯇꯩꯂꯣꯟ for Manipuri, ᱥᱟᱱᱛᱟᱲᱤ for Santali, සිංහල for Sinhala). "
+                    f"Translate ALL headings, bullet points, advice, and safety warnings into {target_language_name} (keep only standard units like m, kts, °C, hPa, NM or coordinates). Never mix English paragraphs or Latin transliteration. "
+                    f"Ignore the language of earlier turns in chat history if they were in a different language."
+                )
+        elif target_language_name and target_language_name.lower() in ("english", "en"):
             system_prompt += (
-                f"\n\nCRITICAL INSTRUCTION: You MUST write your entire response exclusively in {target_language_name} "
-                f"using its native script (e.g., Devanagari for Marathi and Hindi, தமிழ் for Tamil, മലയാളം for Malayalam, "
-                f"తెలుగు for Telugu, বাংলা for Bengali, ગુજરાતી for Gujarati). "
-                f"Do not respond in English. Do not write transliterated Latin characters. Use natural nautical terminology."
+                "\n\nCRITICAL INSTRUCTION: You MUST write your ENTIRE response exclusively in clear English. "
+                "Even if earlier messages in conversation history were written in Hindi, Marathi, Tamil, or any other language, "
+                "switch immediately and reply 100% in English with zero non-English text."
             )
 
-        # 1. Primary for Indic & fast queries: Sarvam AI (~1.0s verified latency)
-        if self.sarvam_key and time.time() >= self._sarvam_cooldown_until:
-            res = self._call_sarvam(user_prompt, system_prompt=system_prompt, as_json=False)
+        # 1. Google Gemini Primary
+        if self.gemini_key and time.time() >= self._gemini_cooldown_until:
+            res = self._call_gemini(
+                user_prompt,
+                system_prompt=system_prompt,
+                as_json=False,
+                media_part=media_part,
+                chat_history=chat_history,
+                preferred_model=self.gemini_synthesis_model,
+                temperature=temperature,
+            )
             if res and len(res) > 20:
                 return res.strip()
 
-        # 2. Secondary: Google Gemini 3.6 Flash (capped at 2.5s)
-        if self.gemini_key and time.time() >= self._gemini_cooldown_until:
-            res = self._call_gemini(user_prompt, system_prompt=system_prompt, as_json=False, media_part=media_part)
+        # 2. Sarvam AI Fallback
+        if self.sarvam_key and time.time() >= self._sarvam_cooldown_until:
+            res = self._call_sarvam(user_prompt, system_prompt=system_prompt, as_json=False)
             if res and len(res) > 20:
                 return res.strip()
 
@@ -492,6 +585,83 @@ class LLMClient:
 
         translated = self._call_gemini(markdown_text, system_prompt=system_prompt, as_json=False)
         return translated.strip() if translated else markdown_text
+
+    def transcribe_audio(
+        self,
+        audio_base64: str,
+        mime_type: str = "audio/webm",
+        language_hint: str = "auto",
+    ) -> Dict[str, Any]:
+        """
+        Transcribes spoken audio via Gemini multimodal inlineData directly into the spoken
+        language's authentic native script (Devanagari for Hindi/Marathi, Tamil, Kannada, English, etc.).
+        """
+        if not audio_base64:
+            return {"transcript": "", "detected_language": "en", "language_name": "English"}
+
+        raw_b64 = audio_base64
+        detected_mime = mime_type or "audio/webm"
+        if "," in raw_b64 and raw_b64.strip().startswith("data:"):
+            header, raw_b64 = raw_b64.split(",", 1)
+            if ":" in header and ";" in header:
+                detected_mime = header.split(":", 1)[1].split(";", 1)[0] or detected_mime
+
+        # Gemini rejects codec suffixes such as ';codecs=opus' in mimeType
+        clean_mime = detected_mime.split(";", 1)[0].strip().lower() or "audio/webm"
+        media_part = {"inlineData": {"mimeType": clean_mime, "data": raw_b64.strip()}}
+
+        hint_clause = ""
+        if language_hint and language_hint.lower() not in ("auto", "detect", ""):
+            hint_clause = f" The user indicated preferred language hint '{language_hint}', if consistent with audio."
+
+        sys_prompt = (
+            "You are ORCA's multilingual speech-to-text transcription engine for Indian coastal mariners and fishermen.\n"
+            "Listen carefully to the audio clip and transcribe the exact spoken words faithfully.\n"
+            "CRITICAL SCRIPT RULES:\n"
+            "- If the speaker speaks Hindi, write ONLY in authentic Devanagari Hindi script (e.g., 'मुंबई के पास समुद्र में लहरें कैसी हैं?'), NEVER in English/Romanized Hinglish letters.\n"
+            "- If Marathi, write in Devanagari Marathi; if Konkani/Bhojpuri/Maithili/Nepali, write in Devanagari.\n"
+            "- If Tamil -> தமிழ் script; Malayalam -> മലയാളം; Telugu -> తెలుగు; Kannada/Tulu -> ಕನ್ನಡ; Bengali -> বাংলা; Assamese -> অসমীয়া; Gujarati -> ગુજરાતી; Odia -> ଓଡ଼ିଆ; Punjabi -> ਪੰਜਾਬੀ; Urdu -> اردو.\n"
+            "- If English, write cleanly in English.\n"
+            "- Do NOT translate the user's speech into English or another language — transcribe verbatim in the spoken language's own native script."
+            f"{hint_clause}\n"
+            "Return JSON ONLY with keys: {\"transcript\": str, \"detected_language\": str, \"language_name\": str}."
+        )
+        user_prompt = "Transcribe the attached audio accurately in its spoken language and native script. Return JSON only."
+
+        raw = self._call_gemini(
+            user_prompt,
+            system_prompt=sys_prompt,
+            as_json=True,
+            media_part=media_part,
+            preferred_model=self.gemini_synthesis_model,
+            temperature=0.0,
+        )
+        if raw:
+            try:
+                clean = raw.strip()
+                if clean.startswith("```"):
+                    clean = re.sub(r"^```(?:json)?\s*|\s*```$", "", clean, flags=re.DOTALL).strip()
+                parsed = json.loads(clean)
+                transcript = str(parsed.get("transcript") or "").strip()
+                det_code = str(parsed.get("detected_language") or "").strip().lower()
+                lang_name = str(parsed.get("language_name") or "").strip()
+                if transcript:
+                    script_code, script_name = self.detect_language(transcript)
+                    if script_code and script_code != "en":
+                        det_code = script_code
+                        lang_name = script_name
+                    elif not det_code:
+                        det_code = script_code or "en"
+                        lang_name = lang_name or script_name or "English"
+                    return {
+                        "transcript": transcript,
+                        "detected_language": det_code or "en",
+                        "language_name": lang_name or "English",
+                    }
+            except Exception as e:
+                logger.warning(f"Audio transcription JSON parse failed ({e}): {raw[:120]}")
+
+        return {"transcript": "", "detected_language": "en", "language_name": "English"}
 
 
     def _local_heuristic_json(self, system_prompt: str, user_prompt: str) -> Dict[str, Any]:

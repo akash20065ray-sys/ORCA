@@ -38,44 +38,51 @@ class ResponseSynthesisAgent:
         effective_lang_name = "English"
 
         # Dynamic Language Detection from the CURRENT user message
-        # Each response follows the language of the CURRENT message (Step 7 requirement)
+        # Supports ALL Indian scheduled & regional languages per turn
+        from backend.services.language_service import language_service, LanguageRegistry
+
         det_code, det_name = llm_client.detect_language(user_query)
-        req_lang = (language or "auto").strip().lower()
+        req_lang = language_service.normalize_language_code(language or "auto")
 
-        # Normalization map for requested language
-        lang_map = {
-            "mr": ("mr", "Marathi"), "marathi": ("mr", "Marathi"), "mr-in": ("mr", "Marathi"),
-            "hi": ("hi", "Hindi"), "hindi": ("hi", "Hindi"), "hi-in": ("hi", "Hindi"),
-            "ta": ("ta", "Tamil"), "tamil": ("ta", "Tamil"), "ta-in": ("ta", "Tamil"),
-            "ml": ("ml", "Malayalam"), "malayalam": ("ml", "Malayalam"), "ml-in": ("ml", "Malayalam"),
-            "te": ("te", "Telugu"), "telugu": ("te", "Telugu"), "te-in": ("te", "Telugu"),
-            "gu": ("gu", "Gujarati"), "gujarati": ("gu", "Gujarati"), "gu-in": ("gu", "Gujarati"),
-            "bn": ("bn", "Bengali"), "bengali": ("bn", "Bengali"), "bn-in": ("bn", "Bengali"),
-            "en": ("en", "English"), "english": ("en", "English"), "en-in": ("en", "English"),
-        }
+        def _lang_entry(code: str, fallback_name: Optional[str] = None) -> tuple:
+            norm = language_service.normalize_language_code(code)
+            info = LanguageRegistry.LANGUAGES.get(norm)
+            if info:
+                return norm, f"{info['name']} ({info['native_name']})"
+            if norm == "hinglish":
+                return "hinglish", "Hinglish"
+            return norm, (fallback_name or "English")
 
-        # Transliterated greeting detection for common romanized phrases
+        # Check Planning Agent's semantic language detection (crucial for Romanized Indic like Tulu, Bhojpuri, Tanglish, etc.)
+        plan_det = plan.get("detected_language") if isinstance(plan, dict) else None
+        plan_code, plan_name = None, None
+        if isinstance(plan_det, dict) and plan_det.get("code"):
+            cand = language_service.normalize_language_code(str(plan_det.get("code")))
+            if cand and cand not in ("auto", "unknown", "und"):
+                plan_code, plan_name = _lang_entry(cand, plan_det.get("name"))
+
+        # Preserve single-word Romanized Indic greetings if offline/ambiguous
         q_low = user_query.strip().lower()
-        if q_low in ["namaste", "namastey", "kya haal hai"]:
-            det_code, det_name = "hi", "Hindi"
-        elif q_low in ["vanakkam", "vanakam"]:
-            det_code, det_name = "ta", "Tamil"
-        elif q_low in ["namaskaram"]:
-            det_code, det_name = "ml", "Malayalam"
-        elif q_low in ["namaskar"]:
-            det_code, det_name = "mr", "Marathi"
+        if det_code in ("unknown", "und", "en", "hinglish") and not (plan_code and plan_code not in ("unknown", "und", "en")):
+            if q_low in ("namaste", "namastey", "kya haal hai"):
+                det_code, det_name = "hi", "Hindi"
+            elif q_low in ("namaskar", "kasa kay"):
+                det_code, det_name = "mr", "Marathi"
+            elif q_low in ("vanakkam", "vanakam"):
+                det_code, det_name = "ta", "Tamil"
+            elif q_low in ("namaskaram",):
+                det_code, det_name = "ml", "Malayalam"
 
-        # Caller's explicit language preference (e.g., from dropdown, mic lock, or regional chip) takes absolute precedence:
-        if req_lang in lang_map and req_lang not in ["auto", "en", "english", "en-in"]:
-            effective_language, effective_lang_name = lang_map[req_lang]
-        elif det_code and det_code not in ["unknown", "und", "en"]:
-            effective_language = det_code
-            effective_lang_name = det_name
-        elif req_lang in lang_map:
-            effective_language, effective_lang_name = lang_map[req_lang]
+        # Caller's explicit regional preference (from dropdown/chip) takes precedence if not auto/en
+        is_clean_english = (det_code == "en") and language_service.looks_like_standard_english(user_query)
+        if req_lang not in ("auto", "en", "english"):
+            effective_language, effective_lang_name = _lang_entry(req_lang)
+        elif det_code and det_code not in ("unknown", "und", "en"):
+            effective_language, effective_lang_name = _lang_entry(det_code, det_name)
+        elif (not is_clean_english) and plan_code and plan_code not in ("unknown", "und", "en"):
+            effective_language, effective_lang_name = plan_code, plan_name
         else:
-            effective_language = "en"
-            effective_lang_name = "English"
+            effective_language, effective_lang_name = "en", "English"
 
         logger.info(f"[{self.title}] Synthesizing report for intent '{intent}' (Language: {effective_language} / {effective_lang_name})")
 
@@ -91,17 +98,15 @@ class ResponseSynthesisAgent:
             return self._wrap_response(text, effective_language, start_time)
 
         if intent == "project_knowledge":
-            text = self._build_project_knowledge_response(user_query, effective_language, effective_lang_name)
+            text = self._build_project_knowledge_response(user_query, effective_language, effective_lang_name, chat_history=chat_history)
             return self._wrap_response(text, effective_language, start_time)
 
         if intent == "marine_knowledge":
-            text = self._build_marine_knowledge_response(user_query, effective_language, effective_lang_name)
+            text = self._build_marine_knowledge_response(user_query, effective_language, effective_lang_name, chat_history=chat_history)
             return self._wrap_response(text, effective_language, start_time)
 
-        if intent in ("port_inquiry", "display_port_information", "port_display") or (
-            any(v in user_query.lower() for v in ["dikhao", "dikhaye", "dakhva", "show me", "locate", "kahan hai", "kaisa hai", "kase aahe"]) and
-            any(p in user_query.lower() for p in ["port", "bandar", "harbor", "kochi", "mumbai", "chennai", "goa", "vizag", "visakhapatnam", "mangalore", "tuticorin", "veraval", "paradip", "kandla", "mundra"])
-        ):
+        # Fallback only if port_inquiry arrived without live telemetry context
+        if intent in ("port_inquiry", "display_port_information", "port_display") and not context.get("marine_data_retrieval_agent"):
             text = self._build_port_inquiry_response(user_query, effective_language, effective_lang_name)
             return self._wrap_response(text, effective_language, start_time)
 
@@ -188,67 +193,98 @@ class ResponseSynthesisAgent:
             latency_note="Official Maritime Geodetic Boundary Baseline"
         ))
 
-        # Operational Domain Direct Engine: Sub-millisecond Grounded Marine Synthesis
-        operational_intents = {
-            "sea_safety_assessment", "ocean_condition_telemetry", "wave_explanation",
-            "marine_forecast", "potential_fishing_zone", "chlorophyll_sst_correlation",
-            "marine_routing", "geofencing_and_restricted_zones", "productivity_decline_analysis"
+        evidence_payload = {
+            "user_query": user_query,
+            "target_location": plan.get("target_location"),
+            "coordinates": plan.get("coordinates"),
+            "intent": intent,
+            "timeframe": plan.get("timeframe", "current"),
+            "risk_assessment": risk_data,
+            "current_weather": curr,
+            "tide_info": tide_data,
+            "ocean_telemetry": {
+                "sst_celsius": ocean_res.get("sst_celsius") or ocean_data.get("sst_celsius"),
+                "chlorophyll_mg_m3": ocean_res.get("chlorophyll_mg_m3") or ocean_data.get("chlorophyll_mg_m3"),
+                "thermal_gradient": ocean_res.get("sst_gradient_deg_km"),
+                "productivity_state": ocean_res.get("productivity_state"),
+            },
+            "decline_diagnosis": decline_diagnosis,
+            "active_hazards": hazards,
+            "geofence_alerts": geofence_alerts,
+            "routes_summary": [
+                {
+                    "name": r.get("route_name"),
+                    "distance_nm": r.get("total_distance_nm"),
+                    "duration_hours": r.get("estimated_duration_hours"),
+                    "safety_score": r.get("safety_score"),
+                    "fuel_liters": r.get("fuel_estimate_liters"),
+                    "fuel_saved_liters": r.get("fuel_saved_liters"),
+                    "verdict": r.get("recommendation_verdict"),
+                }
+                for r in routes
+            ],
+            "pfz_summary": [
+                {
+                    "name": p.get("zone_name"),
+                    "latitude": p.get("latitude"),
+                    "longitude": p.get("longitude"),
+                    "distance_km": p.get("distance_km"),
+                    "distance_nm": p.get("distance_nm"),
+                    "sst_celsius": p.get("sst_celsius"),
+                    "chlorophyll_mg_m3": p.get("chlorophyll_mg_m3"),
+                    "wave_height_m": p.get("wave_height_m"),
+                    "wind_speed_kts": p.get("wind_speed_kts"),
+                    "fuel_estimate_liters": p.get("fuel_estimate_liters"),
+                    "bearing": p.get("bearing_cardinal"),
+                    "bearing_deg": p.get("bearing_deg"),
+                    "species": p.get("species_association"),
+                    "confidence": p.get("confidence_score"),
+                    "safety_status": p.get("safety_status"),
+                }
+                for p in pfz_list[:5]
+            ],
+            "sources": [c.source_name for c in citations],
         }
 
+        # Grounded Gemini Synthesis (Strict Compute-First, Zero-Hallucination Grounding)
         final_text = ""
-        if intent in operational_intents:
+        if llm_client.is_available():
+            system_prompt = (
+                "You are ORCA (Ocean Resource Conservation and Awareness), an intelligent, conversational maritime and oceanographic copilot.\n"
+                "You serve fishermen, mariners, port operators, and ocean researchers.\n"
+                f"Target Language: {effective_lang_name} ({effective_language}).\n\n"
+                "STRICT GROUNDING & ANTI-HALLUCINATION RULES:\n"
+                "1. DIRECT ANSWER FIRST: Answer the user's specific question directly and naturally in the first sentence.\n"
+                "2. ONLY VERIFIED MEASUREMENTS: You MUST ONLY quote wave heights, wind speeds, SST, chlorophyll, tides, coordinates, distances, fuel figures, and risk verdicts present in the `Marine Evidence` JSON below. NEVER invent, estimate, or alter any telemetry number, coordinate, port signal, or safety verdict.\n"
+                "3. MATCH THE VERDICT: If `risk_assessment.is_safe_to_sail` is false or `overall_risk` is HIGH/CRITICAL, state the hazard warning clearly. Do not downplay risks.\n"
+                "4. CONVERSATIONAL & COMPLETE: Adapt your explanation to exactly what the user asked (including follow-ups, comparisons, causes, or route choices). Use clean Markdown bullets/sections.\n"
+                "5. PROVENANCE: Mention data sources (e.g., Open-Meteo, ISRO/NOAA, INCOIS/IMD) only as listed in the evidence.\n"
+                f"6. LANGUAGE PURITY: Respond naturally in {effective_lang_name}."
+            )
+
+            structured_context_json = json.dumps(evidence_payload, indent=2, default=str)
+
+            user_prompt = (
+                f"User Query: '{user_query}'\n"
+                f"Target Language: {effective_lang_name} ({effective_language})\n"
+                f"Target Location: {plan.get('target_location')}\n\n"
+                f"Marine Evidence (VERIFIED DATA - DO NOT FABRICATE OUTSIDE THIS):\n{structured_context_json}\n\n"
+                f"Write a clear, helpful, well-structured response in {effective_lang_name} grounded strictly in the Marine Evidence above."
+            )
+            final_text = llm_client.generate_text(
+                system_prompt,
+                user_prompt,
+                target_language_name=effective_lang_name,
+                chat_history=chat_history,
+                temperature=0.15,
+            )
+
+        # Deterministic Grounded Fallback (used only if all cloud LLMs fail or offline)
+        if not final_text or len(final_text.strip()) < 50:
             final_text = self._build_deterministic_markdown_report(
                 user_query, plan, risk_data, curr, ocean_res, hazards, routes, pfz_list,
                 geofence_alerts, decline_diagnosis, tide_data, language=effective_language
             )
-        else:
-            # Dynamic LLM generation with multi-provider cascade for open-ended queries
-            if llm_client.is_available():
-                system_prompt = (
-                    "You are ORCA (Ocean Resource Conservation and Awareness), India's authoritative autonomous marine copilot and ocean intelligence assistant.\n"
-                    "You serve coastal stakeholders including artisanal fishermen, mechanized vessel operators, port authorities, and maritime researchers.\n"
-                    f"Target Language: {effective_lang_name} ({effective_language}).\n\n"
-                    "MANDATORY OPERATIONAL GUIDELINES:\n"
-                    "1. DIRECT ANSWER FIRST: Address user inquiry directly in the first sentence.\n"
-                    "2. STRICT LANGUAGE & NATIVE SCRIPT PURITY: Write your entire response exclusively in "
-                    f"{effective_lang_name} native script. Never output transliterated Latin."
-                )
-
-                structured_context_json = json.dumps({
-                    "user_query": user_query,
-                    "target_location": plan.get("target_location"),
-                    "coordinates": plan.get("coordinates"),
-                    "intent": intent,
-                    "timeframe": plan.get("timeframe", "current"),
-                    "risk_assessment": risk_data,
-                    "current_weather": curr,
-                    "tide_info": tide_data,
-                    "ocean_telemetry": {
-                        "sst_celsius": ocean_res.get("sst_celsius"),
-                        "chlorophyll_mg_m3": ocean_res.get("chlorophyll_mg_m3"),
-                        "thermal_gradient": ocean_res.get("sst_gradient_deg_km"),
-                        "productivity_state": ocean_res.get("productivity_state")
-                    },
-                    "active_hazards": hazards,
-                    "geofence_alerts": geofence_alerts,
-                    "routes_summary": [{"name": r["route_name"], "safety_score": r["safety_score"], "verdict": r["recommendation_verdict"]} for r in routes],
-                    "pfz_summary": [{"name": p["zone_name"], "distance_km": p["distance_km"], "bearing": p["bearing_cardinal"], "confidence": p["confidence_score"]} for p in pfz_list]
-                }, indent=2)
-
-                user_prompt = (
-                    f"User Query: '{user_query}'\n"
-                    f"Target Language: {effective_lang_name} ({effective_language})\n"
-                    f"Target Location: {plan.get('target_location')}\n\n"
-                    f"Marine Evidence:\n{structured_context_json}\n\n"
-                    f"Synthesize an authoritative, direct response in native {effective_lang_name} addressing the inquiry directly."
-                )
-                final_text = llm_client.generate_text(system_prompt, user_prompt, target_language_name=effective_lang_name)
-
-            if not final_text or len(final_text) < 50:
-                final_text = self._build_deterministic_markdown_report(
-                    user_query, plan, risk_data, curr, ocean_res, hazards, routes, pfz_list,
-                    geofence_alerts, decline_diagnosis, tide_data, language=effective_language
-                )
 
         # Universal 20-Language Outbound Translation Bridge Hook
         if effective_language not in ("en", "english"):
@@ -259,6 +295,11 @@ class ResponseSynthesisAgent:
             except Exception as e:
                 logger.warning(f"Outbound translation error: {e}")
 
+        # Deterministic Post-LLM Numeric & Safety Grounding Audit
+        from backend.services.grounding_verifier import grounding_verifier
+        audit_res = grounding_verifier.verify_and_ground(final_text, evidence_payload, enforce_correction=True)
+        final_text = audit_res.pop("verified_text", final_text)
+
         duration_ms = round((time.time() - start_time) * 1000, 2)
         return {
             "agent": self.name,
@@ -266,10 +307,21 @@ class ResponseSynthesisAgent:
             "duration_ms": duration_ms,
             "synthesized_text": final_text,
             "detected_language": effective_language,
-            "citations": [c.model_dump() for c in citations]
+            "citations": [c.model_dump() for c in citations],
+            "grounding_audit": audit_res,
         }
 
     def _wrap_response(self, text: str, lang: str, start_time: float) -> Dict[str, Any]:
+        if lang and lang not in ("en", "english", "hinglish", "auto"):
+            try:
+                from backend.services.language_service import language_service
+                if not language_service.validate_language_match(text, lang):
+                    translated = language_service.translate_outbound_response(text, lang)
+                    if translated and len(translated.strip()) > 20:
+                        text = translated
+            except Exception as e:
+                logger.warning(f"Fast-path outbound translation error: {e}")
+
         duration_ms = round((time.time() - start_time) * 1000, 2)
         return {
             "agent": self.name,
@@ -288,15 +340,17 @@ class ResponseSynthesisAgent:
             sys_prompt = (
                 "You are ORCA (Ocean Resource Conservation and Awareness), an advanced marine intelligence copilot.\n"
                 "Respond with a warm, professional, respectful greeting welcoming the user aboard.\n"
-                "MANDATORY: You MUST start your response with 'Welcome aboard! I am ORCA' (or native equivalent like 'नमस्ते! मैं ओर्का (ORCA) हूँ' for Hindi, 'வணக்கம்!' for Tamil, 'നമസ്കാരം!' for Malayalam, 'नमस्कार!' for Marathi).\n"
-                "Briefly mention ORCA's 8 collaborative specialized agents and what you can assist with (waves, weather, fishing zones PFZ, port signals, sea safety, route optimization).\n"
+                "MANDATORY: You MUST mention 'ORCA' and start your response with 'Welcome aboard! I am ORCA' (or native equivalent like 'नमस्ते! मैं ओर्का (ORCA) हूँ' for Hindi, 'வணக்கம்! நான் ஓர்கா (ORCA)' for Tamil, 'നമസ്കാരം! ഞാൻ ഓർക്ക (ORCA)' for Malayalam, 'नमस्कार! मी ओर्का (ORCA)' for Marathi).\n"
+                "Briefly mention ORCA's 8 collaborative specialized agents and what you can assist with (waves, weather, fishing zones PFZ, port signals, sea safety, route optimization, and any ocean science question).\n"
                 f"Target Language: {language_name} ({language}).\n"
                 "CRITICAL: If language is Hindi (hi), Marathi (mr), Tamil (ta), Malayalam (ml), etc., formulate your entire response in that language's native script."
             )
             res = llm_client.generate_text(sys_prompt, query, target_language_name=language_name)
-            if res and len(res) > 50:
+            if res and len(res) > 30:
                 if language == "en" and "Welcome aboard" not in res:
-                    res = "Welcome aboard! " + res
+                    res = "Welcome aboard! I am ORCA — " + res
+                elif language == "en" and "ORCA" not in res:
+                    res = res.replace("Welcome aboard!", "Welcome aboard! I am ORCA.")
                 elif language == "hi" and "नमस्ते" not in res:
                     res = "नमस्ते! " + res
                 elif language == "ta" and "வணக்கம்" not in res:
@@ -622,8 +676,22 @@ class ResponseSynthesisAgent:
     # =========================================================================
     # PROJECT ORCA ARCHITECTURE RESPONSE BUILDER (INSTANT GROUNDED ENGINE)
     # =========================================================================
-    def _build_project_knowledge_response(self, query: str, language: str = "en", language_name: str = "English") -> str:
-        # Deliver instantaneous, authoritative project architecture
+    def _build_project_knowledge_response(self, query: str, language: str = "en", language_name: str = "English", chat_history: Optional[List[Dict[str, Any]]] = None) -> str:
+        if llm_client.is_available():
+            sys_prompt = (
+                "You are ORCA (Marine EcOsystem Reasoning with Collaborative Agents — SIH26176).\n"
+                "Answer the user's question about Project ORCA clearly and conversationally using ONLY these factual system specs:\n"
+                "- 8 Collaborative Agents: 1. Planning Agent, 2. Marine Data Retrieval Agent, 3. Ocean Analytics Agent, 4. Weather Intelligence Agent, 5. Alert & Notification Agent, 6. Risk Assessment Agent, 7. Geospatial Analysis Agent, 8. Response Synthesis Agent.\n"
+                "- Backend: Python FastAPI, PostGIS/Supabase spatial engine, Google Gemini primary + multi-LLM fallback + deterministic scientific engines (Risk, Route, PFZ).\n"
+                "- Data connectors: Open-Meteo Marine & Weather, NOAA CoastWatch / ISRO MOSDAC SST & Chlorophyll, INCOIS/IMD advisories, Buoy/Tide baselines, GIS IMBL/MPA boundaries.\n"
+                "- Frontend: React + Leaflet interactive ocean map with Windy canvas wind/wave/current animations, bidirectional Map <-> Chatbot sync, and 19+ language support.\n"
+                f"Target Language: {language_name} ({language}). Do NOT exaggerate accuracy or invent capabilities."
+            )
+            res = llm_client.generate_text(sys_prompt, query, target_language_name=language_name, chat_history=chat_history, temperature=0.2)
+            if res and len(res.strip()) > 60:
+                return res.strip()
+
+        # Offline deterministic fallback
         if language == "mr":
             return (
                 "### 🐋 ओर्का (ORCA) प्रकल्प वास्तुकला व संपूर्ण प्रणाली विश्लेषण\n"
@@ -707,11 +775,43 @@ class ResponseSynthesisAgent:
     # =========================================================================
     # OCEAN SCIENCE & MARITIME DOMAIN KNOWLEDGE BASE
     # =========================================================================
-    def _build_marine_knowledge_response(self, query: str, language: str = "en", language_name: str = "English") -> str:
+    def _build_marine_knowledge_response(self, query: str, language: str = "en", language_name: str = "English", chat_history: Optional[List[Dict[str, Any]]] = None) -> str:
         q_lower = query.lower()
 
         # ---------------------------------------------------------------------
-        # 1. Grounded Encyclopedic Maritime Knowledge Base (Instant Zero-Latency Engine)
+        # 1. Primary: Dynamic Gemini Oceanographer (Answers ANY marine/ocean question)
+        # ---------------------------------------------------------------------
+        if llm_client.is_available():
+            domain_hints = ""
+            if any(k in q_lower for k in ["kallakkadal", "kalla kadal", "swell surge", "कल्लाक्कदल"]):
+                domain_hints = (
+                    "\nFactual Context: 'Kallakkadal' (literally 'thief sea' in Malayalam) refers to sudden coastal swell surge flooding along the Indian coast (especially Kerala) caused by long-period ocean swells generated by intense storms in the Southern Ocean days earlier, even when local winds are calm. Use the exact term 'Kallakkadal' and mention 'Southern Ocean' and 'swell surge'."
+                )
+            elif any(k in q_lower for k in ["port signal", "port warning", "port danger", "बंदर संकेत", "पोर्ट सिग्नल"]):
+                domain_hints = (
+                    "\nFactual Context: Explain India Meteorological Department (IMD) official Port Warning Signals 1 through 11 clearly (using exact labels like 'Port Warning Signals', 'Signal 1', 'Signal 2', ..., up to 'Signal 11')."
+                )
+
+            sys_prompt = (
+                "You are ORCA's Senior Oceanographer and Marine Intelligence Copilot.\n"
+                "Answer ANY question related to oceanography, marine biology, coastal phenomena, weather, ocean currents, fisheries, seamanship, ships, maritime law (COLREGS/UNCLOS), or deep-sea science.\n"
+                "Be thorough, scientifically accurate, practical, and easy to understand. Do NOT use canned generic summaries; directly address every part of the user's question."
+                f"{domain_hints}\n"
+                f"Target Language: {language_name} ({language}).\n"
+                "If the user requests a specific language or writes in an Indic script, respond exclusively in that language's native script."
+            )
+            res = llm_client.generate_text(
+                sys_prompt,
+                query,
+                target_language_name=language_name,
+                chat_history=chat_history,
+                temperature=0.25,
+            )
+            if res and len(res.strip()) > 60:
+                return res.strip()
+
+        # ---------------------------------------------------------------------
+        # 2. Offline Deterministic Encyclopedic Backup (Topics A-T when offline)
         # ---------------------------------------------------------------------
         # Topic A: All About Ocean & Oceanography (महासागर व समुद्र / समुद्र क्या है / What is an ocean)
         if any(k in q_lower for k in [
