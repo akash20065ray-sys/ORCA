@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse
 
 from backend.config import settings
 from backend.utils.logger import logger
-from backend.api import chat, map, routes, pfz, health, emergency, weather, alerts, safety, research
+from backend.api import chat, map, routes, pfz, health, emergency, weather, alerts, safety
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -55,7 +55,6 @@ app.include_router(emergency.router)
 app.include_router(weather.router)
 app.include_router(alerts.router)
 app.include_router(safety.router)
-app.include_router(research.router)
 
 # Mount Frontend Static & Vite Production Directories
 base_frontend_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "frontend")
@@ -65,8 +64,8 @@ os.makedirs(dist_assets_dir, exist_ok=True)
 
 app.mount("/assets", StaticFiles(directory=dist_assets_dir), name="dist-assets")
 
-if os.path.exists(base_frontend_dir):
-    app.mount("/static", StaticFiles(directory=base_frontend_dir), name="static")
+if os.path.exists(dist_dir):
+    app.mount("/static", StaticFiles(directory=dist_dir), name="static")
 
 @app.get("/favicon.svg")
 async def serve_favicon():
@@ -97,7 +96,7 @@ async def serve_manifest():
     base_manifest = os.path.join(base_frontend_dir, "manifest.webmanifest")
     if os.path.exists(base_manifest):
         return FileResponse(base_manifest, media_type="application/manifest+json")
-    react_public_manifest = os.path.join(os.path.dirname(base_frontend_dir), "frontend-react", "public", "manifest.webmanifest")
+    react_public_manifest = os.path.join(base_frontend_dir, "public", "manifest.webmanifest")
     if os.path.exists(react_public_manifest):
         return FileResponse(react_public_manifest, media_type="application/manifest+json")
     return {"name": "ORCA Marine", "short_name": "ORCA"}
@@ -111,7 +110,7 @@ async def serve_service_worker():
     base_sw = os.path.join(base_frontend_dir, "sw.js")
     if os.path.exists(base_sw):
         return FileResponse(base_sw, media_type="application/javascript", headers=headers)
-    react_public_sw = os.path.join(os.path.dirname(base_frontend_dir), "frontend-react", "public", "sw.js")
+    react_public_sw = os.path.join(base_frontend_dir, "public", "sw.js")
     if os.path.exists(react_public_sw):
         return FileResponse(react_public_sw, media_type="application/javascript", headers=headers)
     return FileResponse(os.path.join(dist_dir, "index.html"))

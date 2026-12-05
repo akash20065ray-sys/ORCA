@@ -10,6 +10,7 @@ def point_in_polygon(lat: float, lon: float, polygon: List[List[float]]) -> bool
     num = len(polygon)
     inside = False
     p1x, p1y = polygon[0][0], polygon[0][1] # lon, lat
+    xinters = p1x
     for i in range(num + 1):
         p2x, p2y = polygon[i % num][0], polygon[i % num][1]
         if min(p1y, p2y) < lat <= max(p1y, p2y):

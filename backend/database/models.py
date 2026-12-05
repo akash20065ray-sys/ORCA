@@ -60,6 +60,15 @@ class HazardAdvisory(BaseModel):
     description: str
     affected_zones: List[str] = Field(default_factory=list)
     port_warning_signal: Optional[int] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    wave_height_m: Optional[float] = None
+    swell_height_m: Optional[float] = None
+    wind_speed_kmh: Optional[float] = None
+    wind_speed_kts: Optional[float] = None
+    pressure_hpa: Optional[float] = None
+    is_live_telemetry: Optional[bool] = None
+    is_routine_bulletin: bool = False
 
 class PFZAdvisory(BaseModel):
     id: str

@@ -25,7 +25,7 @@ class Settings(BaseModel):
     DEFAULT_GROQ_MODEL: str = os.getenv("DEFAULT_GROQ_MODEL", "llama-3.3-70b-versatile")
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
     DEFAULT_GEMINI_MODEL: str = os.getenv("DEFAULT_GEMINI_MODEL", "gemini-3.1-flash-lite-preview")
-    DEFAULT_GEMINI_SYNTHESIS_MODEL: str = os.getenv("DEFAULT_GEMINI_SYNTHESIS_MODEL", "gemini-3-flash-preview")
+    DEFAULT_GEMINI_SYNTHESIS_MODEL: str = os.getenv("DEFAULT_GEMINI_SYNTHESIS_MODEL", "gemini-3.1-flash-lite-preview")
     LLM_TIMEOUT_SECONDS: float = float(os.getenv("LLM_TIMEOUT_SECONDS", 12.0))
     
     # Supabase / PostGIS
