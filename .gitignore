@@ -25,7 +25,7 @@ htmlcov/
 *.swo
 
 # Node / JavaScript
-frontend-react/node_modules/
+frontend/node_modules/
 node_modules/
 
 # Local Scratch & Diagnostics
