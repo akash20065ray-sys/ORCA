@@ -6,7 +6,6 @@ import RoutePlanner from './components/RoutePlanner';
 import PFZAdvisor from './components/PFZAdvisor';
 import WeatherDashboard from './components/WeatherDashboard';
 import SafetyAlerts from './components/SafetyAlerts';
-import ResearchLab from './components/ResearchLab';
 import EmergencyModal from './components/EmergencyModal';
 import AlertNotificationModal from './components/AlertNotificationModal';
 import {
@@ -16,7 +15,6 @@ import {
   Fish,
   CloudSun,
   Shield,
-  FlaskConical,
   X,
   Minimize2,
   Maximize2,
@@ -33,7 +31,7 @@ export default function App() {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const tParam = params.get('tab');
-      if (tParam && ['home', 'chat', 'routes', 'pfz', 'weather', 'safety', 'research'].includes(tParam)) {
+      if (tParam && ['home', 'chat', 'routes', 'pfz', 'weather', 'safety'].includes(tParam)) {
         return tParam;
       }
     }
@@ -506,16 +504,6 @@ export default function App() {
               <Shield size={20} />
               <span className="rail-label">{t('navSafety', 'Safety Alerts')}</span>
             </button>
-
-            <button
-              type="button"
-              className={`rail-item ${activeTab === 'research' ? 'active' : ''}`}
-              onClick={() => handleSelectTab('research')}
-              title={t('navResearch', 'Research Lab')}
-            >
-              <FlaskConical size={20} />
-              <span className="rail-label">{t('navResearch', 'Research Lab')}</span>
-            </button>
           </nav>
         )}
 
@@ -537,6 +525,7 @@ export default function App() {
                   externalWindyMode={externalWindyMode}
                   externalVectorLayers={externalVectorLayers}
                   onSelectMapLocation={handleSelectMapLocation}
+                  onClearMap={() => handleMapAction({ type: 'clear', focusMap: false })}
                 />
 
                 {/* Mobile Floating Action Button to Switch to Copilot */}
@@ -800,13 +789,6 @@ export default function App() {
             <SafetyAlerts />
           </section>
         )}
-
-        {/* 7. DEDICATED MARINE SCIENCE & AI RESEARCH LAB */}
-        {activeTab === 'research' && (
-          <section className="dedicated-full-page">
-            <ResearchLab />
-          </section>
-        )}
       </main>
 
       {/* Mobile Bottom Navigation Bar (Fixed at bottom on screens < 768px) */}
@@ -867,15 +849,6 @@ export default function App() {
           >
             <Shield size={19} />
             <span>{t('navSafety', 'Safety')}</span>
-          </button>
-
-          <button
-            type="button"
-            className={`mobile-tab-btn ${activeTab === 'research' ? 'active' : ''}`}
-            onClick={() => handleSelectTab('research')}
-          >
-            <FlaskConical size={19} />
-            <span>{t('navResearch', 'Lab')}</span>
           </button>
         </nav>
       )}

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { useLanguage } from '../context/LanguageContext';
+import { WEATHER_AND_SAFETY_HUBS, groupByState } from '../data/ports';
 import {
   CloudSun,
   Wind,
@@ -28,20 +29,8 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 
-const WEATHER_PORTS = [
-  { id: 'kochi', name: 'Cochin Port (Kochi)', state: 'Kerala', lat: 9.9656, lon: 76.2425 },
-  { id: 'munambam', name: 'Munambam Fishing Harbour', state: 'Kerala', lat: 10.1833, lon: 76.1667 },
-  { id: 'mumbai', name: 'Sassoon Dock, Mumbai', state: 'Maharashtra', lat: 18.9142, lon: 72.8278 },
-  { id: 'chennai', name: 'Kasimedu Harbour, Chennai', state: 'Tamil Nadu', lat: 13.1189, lon: 80.2978 },
-  { id: 'visakhapatnam', name: 'Visakhapatnam Harbour', state: 'Andhra Pradesh', lat: 17.6868, lon: 83.2185 },
-  { id: 'goa', name: 'Mormugao / Malim, Goa', state: 'Goa', lat: 15.4187, lon: 73.801 },
-  { id: 'mangalore', name: 'New Mangalore Port', state: 'Karnataka', lat: 12.923, lon: 74.819 },
-  { id: 'veraval', name: 'Veraval Fishing Port', state: 'Gujarat', lat: 20.9, lon: 70.3667 },
-  { id: 'paradip', name: 'Paradip Port', state: 'Odisha', lat: 20.2644, lon: 86.6698 },
-  { id: 'tuticorin', name: 'V.O.C. Harbour, Tuticorin', state: 'Tamil Nadu', lat: 8.7642, lon: 78.1348 },
-  { id: 'beypore', name: 'Beypore Harbour (Calicut)', state: 'Kerala', lat: 11.1633, lon: 75.8078 },
-  { id: 'porbandar', name: 'Porbandar Marine Port', state: 'Gujarat', lat: 21.6417, lon: 69.6293 },
-];
+const WEATHER_PORTS = WEATHER_AND_SAFETY_HUBS;
+const WEATHER_PORT_GROUPS = groupByState(WEATHER_PORTS);
 
 function MiniWaveSparkline({ timeline }) {
   const vals = (timeline || []).map((h) => Number(h.wave_height_m)).filter((v) => Number.isFinite(v));
@@ -394,123 +383,16 @@ export default function WeatherDashboard() {
   const bft = getBeaufortForce(curr.wind_speed_knots || 15);
 
   return (
-    <div className="weather-dashboard-panel" style={{ padding: '22px 24px', maxWidth: '1480px', margin: '0 auto', color: '#0f172a' }}>
-      {/* Top Banner Header */}
-      <div
-        className="panel-header"
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: '12px',
-          paddingBottom: '16px',
-          borderBottom: '1px solid #e2e8f0',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <div
-            style={{
-              width: '40px',
-              height: '40px',
-              borderRadius: '10px',
-              background: '#eff6ff',
-              border: '1px solid #bfdbfe',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            <CloudSun size={22} style={{ color: '#0284c7' }} />
-          </div>
-          <div>
-            <h2 style={{ margin: 0, fontSize: '18px', fontWeight: '700', color: '#0f172a', letterSpacing: '-0.2px' }}>
-              {t('weatherTitle', 'Marine Meteorological & Disaster Observatory')}
-            </h2>
-            <span style={{ fontSize: '12.5px', color: '#64748b' }}>
-              Real-Time Open-Meteo Waves, IMD Cyclone Tracking &amp; Satellite SST Assimilation
-            </span>
-          </div>
-        </div>
-
-        {/* Live Status Indicators */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              background: '#ecfdf5',
-              border: '1px solid #a7f3d0',
-              borderRadius: '999px',
-              padding: '4px 12px',
-              fontSize: '11.5px',
-              fontWeight: '700',
-              color: '#047857',
-            }}
-          >
-            <span
-              style={{
-                width: '6px',
-                height: '6px',
-                borderRadius: '50%',
-                background: '#10b981',
-              }}
-            />
-            <span>Live Telemetry Active</span>
-          </div>
-
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              background: '#ffffff',
-              border: '1px solid #e2e8f0',
-              borderRadius: '8px',
-              padding: '5px 10px',
-              fontSize: '11.5px',
-              color: '#475569',
-            }}
-          >
-            <Clock size={13} style={{ color: '#0284c7' }} />
-            <span>Updated: <strong style={{ color: '#0f172a' }}>{lastRefreshedAt || getFormattedNow()}</strong></span>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => fetchWeather(selectedPort, activeCoords)}
-            disabled={isLoading}
-            title="Refresh ocean weather data"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '6px 12px',
-              background: '#ffffff',
-              color: '#0284c7',
-              border: '1px solid #cbd5e1',
-              borderRadius: '8px',
-              cursor: 'pointer',
-              fontSize: '12px',
-              fontWeight: '600',
-            }}
-          >
-            <RefreshCw size={13} className={isLoading ? 'spin-anim' : ''} />
-            <span>{isLoading ? 'Syncing...' : 'Refresh'}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Coastal Harbor Selector & Location HUD Bar */}
+    <div className="weather-dashboard-panel" style={{ padding: '14px 20px', maxWidth: '1500px', margin: '0 auto', color: '#0f172a' }}>
+      {/* Unified Compact Header + Station Toolbar */}
       <div
         style={{
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          gap: '12px',
-          margin: '16px 0',
-          padding: '10px 14px',
+          gap: '10px',
+          marginBottom: '12px',
+          padding: '8px 14px',
           background: '#ffffff',
           border: '1px solid #e2e8f0',
           borderRadius: '12px',
@@ -518,20 +400,37 @@ export default function WeatherDashboard() {
           boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1, minWidth: '300px' }}>
-          <Anchor size={18} style={{ color: '#0284c7', flexShrink: 0 }} />
-          <span style={{ fontSize: '11.5px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase' }}>
-            Station:
-          </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1, flexWrap: 'wrap', minWidth: '300px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', paddingRight: '10px', borderRight: '1px solid #e2e8f0' }}>
+            <div
+              style={{
+                width: '30px',
+                height: '30px',
+                borderRadius: '8px',
+                background: '#eff6ff',
+                border: '1px solid #bfdbfe',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <CloudSun size={17} style={{ color: '#0284c7' }} />
+            </div>
+            <h2 style={{ margin: 0, fontSize: '15px', fontWeight: '700', color: '#0f172a', whiteSpace: 'nowrap' }}>
+              {t('weatherTitle', 'Ocean Weather')}
+            </h2>
+          </div>
+
           <select
             value={selectedPort}
             onChange={(e) => handlePortChange(e.target.value)}
             className="select-input"
             style={{
               flex: 1,
+              minWidth: '220px',
               maxWidth: '320px',
-              padding: '7px 12px',
-              fontSize: '13px',
+              padding: '6px 10px',
+              fontSize: '12.5px',
               fontWeight: '600',
               background: '#f8fafc',
               color: '#0f172a',
@@ -540,10 +439,14 @@ export default function WeatherDashboard() {
               cursor: 'pointer',
             }}
           >
-            {WEATHER_PORTS.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} — {p.state}
-              </option>
+            {WEATHER_PORT_GROUPS.map(([stateName, items]) => (
+              <optgroup key={stateName} label={stateName}>
+                {items.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </optgroup>
             ))}
             {selectedPort === 'custom' && (
               <option value="custom">Selected Map Sea Coordinate</option>
@@ -558,71 +461,81 @@ export default function WeatherDashboard() {
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: '6px',
-              padding: '7px 14px',
-              fontSize: '12px',
+              gap: '5px',
+              padding: '6px 11px',
+              fontSize: '11.5px',
               fontWeight: '600',
               background: isUsingGps ? '#059669' : '#0f172a',
               color: '#ffffff',
               border: 'none',
               borderRadius: '8px',
               cursor: 'pointer',
+              whiteSpace: 'nowrap',
             }}
           >
-            <MapPin size={14} />
-            <span>{isUsingGps ? 'GPS Position Locked' : 'Detect My Location'}</span>
+            <MapPin size={13} />
+            <span>{isUsingGps ? 'GPS Locked' : 'Detect GPS'}</span>
           </button>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          {isLoading && (
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                background: '#eff6ff',
-                border: '1px solid #bfdbfe',
-                borderRadius: '8px',
-                padding: '5px 10px',
-                fontSize: '11.5px',
-                color: '#0284c7',
-                fontWeight: '600',
-              }}
-            >
-              <RefreshCw size={13} className="spin-icon" />
-              <span>Refreshing Telemetry...</span>
-            </div>
-          )}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '5px',
+              background: '#ecfdf5',
+              border: '1px solid #a7f3d0',
+              borderRadius: '999px',
+              padding: '4px 10px',
+              fontSize: '11px',
+              fontWeight: '700',
+              color: '#047857',
+            }}
+          >
+            <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#10b981' }} />
+            <span>{isLoading ? 'Syncing...' : 'Live'}</span>
+          </div>
 
           <div
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: '8px',
+              gap: '5px',
               background: '#f8fafc',
               border: '1px solid #e2e8f0',
               borderRadius: '8px',
-              padding: '5px 12px',
+              padding: '4px 9px',
+              fontSize: '11px',
+              color: '#475569',
             }}
           >
-            <Crosshair size={14} style={{ color: '#0284c7' }} />
-            <span style={{ fontSize: '12px', fontWeight: '600', color: '#0f172a' }}>
-              {locName}
-            </span>
-            <span
-              style={{
-                fontSize: '11px',
-                color: '#0369a1',
-                fontFamily: 'var(--font-mono)',
-                background: '#eff6ff',
-                padding: '2px 7px',
-                borderRadius: '6px',
-              }}
-            >
-              {activeCoords.lat.toFixed(4)}°N, {activeCoords.lon.toFixed(4)}°E
-            </span>
+            <Clock size={12} style={{ color: '#0284c7' }} />
+            <span>{lastRefreshedAt || getFormattedNow()}</span>
           </div>
+
+          <button
+            type="button"
+            onClick={() => fetchWeather(selectedPort, activeCoords)}
+            disabled={isLoading}
+            title="Refresh ocean weather data"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '5px',
+              padding: '5px 10px',
+              background: '#ffffff',
+              color: '#0284c7',
+              border: '1px solid #cbd5e1',
+              borderRadius: '8px',
+              cursor: 'pointer',
+              fontSize: '11.5px',
+              fontWeight: '600',
+            }}
+          >
+            <RefreshCw size={12} className={isLoading ? 'spin-anim' : ''} />
+            <span>Refresh</span>
+          </button>
         </div>
       </div>
 
@@ -1011,52 +924,25 @@ export default function WeatherDashboard() {
           </div>
         </div>
 
-        {/* RIGHT COLUMN: Interactive Ocean Leaflet Mini-Map Box */}
+        {/* RIGHT COLUMN: Full-Height Interactive Ocean Map */}
         <div
           style={{
             background: '#ffffff',
             border: '1px solid #e2e8f0',
             borderRadius: '12px',
-            padding: '16px',
+            padding: '10px',
             boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '12px',
             position: 'sticky',
-            top: '20px',
+            top: '14px',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <Navigation size={17} style={{ color: '#0284c7' }} />
-              <h3 style={{ margin: 0, fontSize: '14.5px', fontWeight: '700', color: '#0f172a' }}>
-                Ocean Location Radar
-              </h3>
-            </div>
-            <span
-              style={{
-                fontSize: '11px',
-                fontWeight: '600',
-                background: '#eff6ff',
-                color: '#0369a1',
-                padding: '3px 9px',
-                borderRadius: '999px',
-                border: '1px solid #bfdbfe',
-              }}
-            >
-              Click / Drag Pin
-            </span>
-          </div>
-
-          <p style={{ margin: 0, fontSize: '12px', color: '#64748b', lineHeight: '1.45' }}>
-            Click anywhere on the map or drag the pin to query real-time weather &amp; 12-hour forecast at that sea coordinate.
-          </p>
-
           <div
             style={{
               position: 'relative',
               width: '100%',
-              height: '420px',
+              height: 'calc(100vh - 150px)',
+              minHeight: '530px',
+              maxHeight: '660px',
               borderRadius: '10px',
               overflow: 'hidden',
               border: '1px solid #cbd5e1',
@@ -1077,59 +963,29 @@ export default function WeatherDashboard() {
                 bottom: '10px',
                 left: '10px',
                 zIndex: 500,
-                background: 'rgba(255, 255, 255, 0.94)',
-                backdropFilter: 'blur(6px)',
-                border: '1px solid #cbd5e1',
+                background: 'linear-gradient(145deg, rgba(15, 23, 42, 0.80), rgba(15, 23, 42, 0.62))',
+                backdropFilter: 'blur(12px)',
+                border: '1px solid rgba(255, 255, 255, 0.22)',
                 borderRadius: '8px',
                 padding: '6px 10px',
                 fontSize: '11px',
-                color: '#0f172a',
-                boxShadow: '0 2px 8px rgba(15, 23, 42, 0.14)',
+                color: '#f8fafc',
+                boxShadow: '0 4px 14px rgba(2, 6, 23, 0.35)',
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <span style={{ fontFamily: 'var(--font-mono)', fontWeight: '700' }}>
+                <span style={{ fontFamily: 'var(--font-mono)', fontWeight: '700', color: '#38bdf8' }}>
                   {activeCoords.lat.toFixed(4)}°N, {activeCoords.lon.toFixed(4)}°E
                 </span>
                 {isLoading && (
-                  <span style={{ fontSize: '10px', color: '#0284c7', fontWeight: '700' }}>
+                  <span style={{ fontSize: '10px', color: '#7dd3fc', fontWeight: '700' }}>
                     [Updating...]
                   </span>
                 )}
               </div>
-              <span style={{ fontSize: '10.5px', color: '#64748b' }}>
+              <span style={{ fontSize: '10.5px', color: 'rgba(203, 213, 225, 0.85)' }}>
                 {locName}
               </span>
-            </div>
-          </div>
-
-          <div>
-            <span style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', display: 'block', marginBottom: '6px' }}>
-              Quick Harbor Jump:
-            </span>
-            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-              {WEATHER_PORTS.slice(0, 8).map((p) => {
-                const isActive = selectedPort === p.id;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => handlePortChange(p.id)}
-                    style={{
-                      fontSize: '11.5px',
-                      fontWeight: '600',
-                      padding: '4px 10px',
-                      background: isActive ? '#0284c7' : '#f8fafc',
-                      color: isActive ? '#ffffff' : '#334155',
-                      border: `1px solid ${isActive ? '#0284c7' : '#cbd5e1'}`,
-                      borderRadius: '6px',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {p.name.split(' ')[0]}
-                  </button>
-                );
-              })}
             </div>
           </div>
         </div>

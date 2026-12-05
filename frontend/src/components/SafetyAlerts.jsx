@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useLanguage } from '../context/LanguageContext';
+import { WEATHER_AND_SAFETY_HUBS, groupByState } from '../data/ports';
 import {
   Shield,
   ShieldCheck,
@@ -180,9 +181,30 @@ export default function SafetyAlerts() {
     handleRunAssessment();
   }, [assessmentPort, vesselType]);
 
+  const [selectedStateSignal, setSelectedStateSignal] = useState('all');
+  const [activeAlertsOnly, setActiveAlertsOnly] = useState(false);
+  const [activeSignalsOnly, setActiveSignalsOnly] = useState(false);
+
+  const signalStates = Array.from(
+    new Set(livePortSignals.map((p) => p.state).filter(Boolean))
+  );
+  const filteredPortSignals = livePortSignals.filter((ps) => {
+    const stateOk = selectedStateSignal === 'all' ? true : ps.state === selectedStateSignal;
+    const signalOk = activeSignalsOnly ? Number(ps.hoisted_signal) >= 2 : true;
+    return stateOk && signalOk;
+  });
+
   const filteredAlerts = alerts.filter((al) => {
+    if (activeAlertsOnly) {
+      const sev = String(al.severity || '').toUpperCase();
+      const isRoutine = String(al.id || '').startsWith('ADV-GEN-') && Number(al.port_warning_signal || 1) < 2 && sev === 'ADVISORY';
+      if (isRoutine) return false;
+    }
     if (selectedRegion === 'all') return true;
-    return al.region?.toLowerCase().includes(selectedRegion.toLowerCase());
+    const q = selectedRegion.toLowerCase();
+    const regionMatch = al.region?.toLowerCase().includes(q);
+    const zoneMatch = Array.isArray(al.affected_zones) && al.affected_zones.some((z) => String(z).toLowerCase().includes(q));
+    return Boolean(regionMatch || zoneMatch);
   });
 
   return (
@@ -249,17 +271,49 @@ export default function SafetyAlerts() {
               style={{ padding: '6px 12px', fontSize: '13px', background: '#f8fafc', color: '#0f172a', border: '1px solid #cbd5e1', borderRadius: '8px' }}
             >
               <option value="all">Pan-India Waters (All Basins)</option>
-              <option value="kerala">Kerala Coast & Lakshadweep</option>
-              <option value="tamil nadu">Tamil Nadu & Gulf of Mannar</option>
-              <option value="arabian">Arabian Sea & Konkan</option>
-              <option value="karnataka">Karnataka Coast</option>
-              <option value="gujarat">Gujarat & Saurashtra</option>
-              <option value="bengal">Bay of Bengal & East Coast</option>
+              <option value="gujarat">Gujarat &amp; Northern Arabian Sea</option>
+              <option value="maharashtra">Maharashtra &amp; Konkan Coast</option>
+              <option value="karnataka">Goa &amp; Karnataka Coast</option>
+              <option value="kerala">Kerala Coast</option>
+              <option value="lakshadweep">Lakshadweep Archipelago</option>
+              <option value="tamil nadu">Tamil Nadu &amp; Gulf of Mannar</option>
+              <option value="andhra">Andhra Pradesh Coast</option>
+              <option value="odisha">Odisha &amp; West Bengal (North Bay)</option>
+              <option value="andaman">Andaman &amp; Nicobar Islands</option>
             </select>
+            <label
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                fontSize: '12px',
+                fontWeight: '600',
+                color: activeAlertsOnly ? '#b45309' : '#475569',
+                background: activeAlertsOnly ? '#fffbeb' : '#f8fafc',
+                border: activeAlertsOnly ? '1px solid #fde68a' : '1px solid #cbd5e1',
+                padding: '5px 10px',
+                borderRadius: '8px',
+                cursor: 'pointer',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={activeAlertsOnly}
+                onChange={(e) => setActiveAlertsOnly(e.target.checked)}
+                style={{ cursor: 'pointer' }}
+              />
+              <span>Active Alerts Only</span>
+            </label>
             <span style={{ fontSize: '12px', color: '#0284c7', fontWeight: '600', marginLeft: 'auto' }}>
-              Showing {filteredAlerts.length} Active Bulletins
+              Showing {filteredAlerts.length} {activeAlertsOnly ? 'Elevated Alerts' : 'Bulletins'}
             </span>
           </div>
+
+          {!isLoading && activeAlertsOnly && filteredAlerts.length === 0 && (
+            <div style={{ marginBottom: '16px', padding: '18px', background: '#ecfdf5', border: '1px solid #a7f3d0', borderRadius: '10px', color: '#065f46', fontSize: '13px', textAlign: 'center' }}>
+              All monitored basins currently report normal operational sea conditions. Uncheck <strong>Active Alerts Only</strong> to inspect baseline bulletins.
+            </div>
+          )}
 
           {alertsError && (
             <div style={{ marginBottom: '16px', padding: '12px 16px', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '8px', color: '#b91c1c', fontSize: '13px' }}>
@@ -335,29 +389,80 @@ export default function SafetyAlerts() {
           </div>
 
           {livePortSignals.length > 0 && (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(215px, 1fr))', gap: '10px', marginBottom: '18px' }}>
-              {livePortSignals.map((ps) => (
-                <div
-                  key={ps.port}
-                  onClick={() => setSelectedSignal(ps.hoisted_signal)}
-                  style={{
-                    background: '#ffffff',
-                    border: ps.hoisted_signal >= 3 ? '1px solid #fecaca' : '1px solid #e2e8f0',
-                    borderRadius: '10px',
-                    padding: '12px 14px',
-                    cursor: 'pointer',
-                    boxShadow: '0 1px 2px rgba(15,23,42,0.03)',
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                    <strong style={{ fontSize: '12.5px', color: '#0f172a' }}>{ps.port}</strong>
-                    <span style={{ fontSize: '10.5px', fontWeight: '700', padding: '2px 8px', borderRadius: '999px', background: ps.hoisted_signal >= 2 ? '#fffbeb' : '#ecfdf5', color: ps.hoisted_signal >= 2 ? '#b45309' : '#047857' }}>
-                      Signal #{ps.hoisted_signal}
-                    </span>
-                  </div>
-                  <div style={{ fontSize: '11.5px', color: '#64748b' }}>{ps.status}</div>
+            <div style={{ marginBottom: '18px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px', marginBottom: '10px' }}>
+                <span style={{ fontSize: '12px', fontWeight: '700', color: '#334155' }}>
+                  Live Telemetry-Derived Port &amp; Harbour Signals ({filteredPortSignals.length} of {livePortSignals.length} coastal hubs)
+                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <label
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      fontSize: '11.5px',
+                      fontWeight: '600',
+                      color: activeSignalsOnly ? '#b45309' : '#475569',
+                      background: activeSignalsOnly ? '#fffbeb' : '#f8fafc',
+                      border: activeSignalsOnly ? '1px solid #fde68a' : '1px solid #cbd5e1',
+                      padding: '4px 9px',
+                      borderRadius: '8px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={activeSignalsOnly}
+                      onChange={(e) => setActiveSignalsOnly(e.target.checked)}
+                      style={{ cursor: 'pointer' }}
+                    />
+                    <span>Active Alerts Only (Signal #2+)</span>
+                  </label>
+                  <select
+                    value={selectedStateSignal}
+                    onChange={(e) => setSelectedStateSignal(e.target.value)}
+                    style={{ padding: '5px 10px', fontSize: '12px', background: '#f8fafc', color: '#0f172a', border: '1px solid #cbd5e1', borderRadius: '8px' }}
+                  >
+                    <option value="all">All Coastal States &amp; UTs ({livePortSignals.length})</option>
+                    {signalStates.map((st) => (
+                      <option key={st} value={st}>{st}</option>
+                    ))}
+                  </select>
                 </div>
-              ))}
+              </div>
+              {activeSignalsOnly && filteredPortSignals.length === 0 ? (
+                <div style={{ padding: '16px', background: '#ecfdf5', border: '1px solid #a7f3d0', borderRadius: '10px', color: '#065f46', fontSize: '12.5px', textAlign: 'center' }}>
+                  All monitored Indian ports &amp; harbours are currently at Signal #1 (Normal Watch). Uncheck <strong>Active Alerts Only</strong> to view all {livePortSignals.length} coastal hubs.
+                </div>
+              ) : (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(225px, 1fr))', gap: '10px', maxHeight: '300px', overflowY: 'auto', paddingRight: '4px' }}>
+                {filteredPortSignals.map((ps) => (
+                  <div
+                    key={ps.id || ps.port}
+                    onClick={() => setSelectedSignal(ps.hoisted_signal)}
+                    style={{
+                      background: '#ffffff',
+                      border: ps.hoisted_signal >= 3 ? '1px solid #fecaca' : '1px solid #e2e8f0',
+                      borderRadius: '10px',
+                      padding: '10px 12px',
+                      cursor: 'pointer',
+                      boxShadow: '0 1px 2px rgba(15,23,42,0.03)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', marginBottom: '3px' }}>
+                      <strong style={{ fontSize: '12px', color: '#0f172a' }}>{ps.port}</strong>
+                      <span style={{ fontSize: '10px', fontWeight: '700', padding: '2px 7px', borderRadius: '999px', flexShrink: 0, background: ps.hoisted_signal >= 2 ? '#fffbeb' : '#ecfdf5', color: ps.hoisted_signal >= 2 ? '#b45309' : '#047857' }}>
+                        Signal #{ps.hoisted_signal}
+                      </span>
+                    </div>
+                    {ps.state && (
+                      <div style={{ fontSize: '10.5px', color: '#0284c7', fontWeight: '600', marginBottom: '2px' }}>{ps.state}</div>
+                    )}
+                    <div style={{ fontSize: '11px', color: '#64748b' }}>{ps.status}</div>
+                  </div>
+                ))}
+              </div>
+              )}
             </div>
           )}
 
@@ -464,13 +569,15 @@ export default function SafetyAlerts() {
                 onChange={(e) => setAssessmentPort(e.target.value)}
                 style={{ width: '100%', padding: '8px 10px', background: '#f8fafc', color: '#0f172a', border: '1px solid #cbd5e1', borderRadius: '8px', fontSize: '13px' }}
               >
-                <option value="kochi">Cochin Port (Kochi, Kerala)</option>
-                <option value="munambam">Munambam Fishing Jetty (Kerala)</option>
-                <option value="mumbai">Sassoon Dock (Mumbai, Maharashtra)</option>
-                <option value="chennai">Kasimedu Harbour (Chennai, Tamil Nadu)</option>
-                <option value="visakhapatnam">Visakhapatnam Harbour (Andhra Pradesh)</option>
-                <option value="veraval">Veraval Port (Gujarat)</option>
-                <option value="paradip">Paradip Port (Odisha)</option>
+                {groupByState(WEATHER_AND_SAFETY_HUBS).map(([stateName, items]) => (
+                  <optgroup key={stateName} label={stateName}>
+                    {items.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
               </select>
             </div>
 
