@@ -54,12 +54,13 @@ class PlanningAgent:
             "- general_marine_query: any other marine/coastal operational query\n\n"
             "CRITICAL RULES:\n"
             "- Never invent weather, wave, or risk measurements.\n"
+            "- Set `needs_live_data` (bool): set `false` whenever the user is asking a conceptual, advisory, explanatory, seamanship, fish-species, safety-gear, conversational follow-up/thank-you, or ORCA help question that does NOT require live real-time weather/wave/PFZ/route APIs! Set `true` ONLY when real-time telemetry, sea forecasts, live hazards, active fishing zones, or vessel routes are requested.\n"
+            "- If `needs_live_data` is `false`, pick `marine_knowledge`, `project_knowledge`, `greeting`, or `out_of_domain`, set `selected_agents`: [\"planning_agent\", \"response_synthesis_agent\"], and set `should_pan`: false, `windy_mode`: null, `enable_layers`: [].\n"
             "- If the user asks about a specific geographic sea, island, strait, bay, or port (anywhere in the world or Indian Ocean, e.g., Lakshadweep, Andaman, Maldives, Palk Strait, Gulf of Mannar, Arabian Sea, Bay of Bengal, Mumbai, Kochi, Chennai, etc.), provide its accurate approximate latitude & longitude in `coordinates`.\n"
             "- For `marine_routing`, extract `route_endpoints`: {\"origin\": {\"name\": str, \"lat\": float, \"lon\": float}, \"destination\": {\"name\": str, \"lat\": float, \"lon\": float}}.\n"
-            "- Set `map_control`: {\"should_pan\": bool, \"zoom\": int (5-12), \"windy_mode\": \"waves\"|\"wind\"|\"currents\"|\"none\"|null, \"enable_layers\": list from [\"pfz\",\"routes\",\"buoys\",\"cyclone\",\"ais\",\"lighthouses\",\"tss\",\"bathymetry\",\"trenches\",\"ports\",\"mpa\",\"restricted\"]}.\n"
-            "- For pure conceptual `marine_knowledge`, `greeting`, `out_of_domain`, `project_knowledge`, select ONLY [\"planning_agent\", \"response_synthesis_agent\"] (unless a real place is mentioned to pan map).\n"
+            "- Set `map_control`: {\"should_pan\": bool, \"zoom\": int (5-12), \"windy_mode\": \"waves\"|\"wind\"|\"currents\"|\"none\"|null, \"enable_layers\": list from [\"pfz\",\"routes\",\"buoys\",\"cyclone\",\"ais\",\"lighthouses\",\"tss\",\"bathymetry\",\"trenches\",\"ports\",\"mpa\",\"restricted\"]}. For non-operational questions (`greeting`, `out_of_domain`, `project_knowledge`, or general conceptual `marine_knowledge`), ALWAYS set `should_pan`: false, `windy_mode`: null, `enable_layers`: [] unless the user explicitly asks to show a place or layer on the map.\n"
             "- Identify the language of the Current Query ONLY in `detected_language`: {\"code\": \"<code from en,hi,mr,kok,ta,te,kn,ml,gu,bn,as,or,pa,ur,sa,ne,bho,mai,raj,doi,tcy,ks,sd,mni,sat,hinglish>\", \"name\": \"<Full Language Name>\"}. CRITICAL: Detect strictly from the script/words of Current Query ONLY — NEVER inherit the language of Previous Conversation Context or chat history. If Current Query is written in English (even a short follow-up like 'safe?', 'tomorrow?', 'what about waves?'), `detected_language` MUST be {\"code\": \"en\", \"name\": \"English\"}.\n"
-            "Return JSON ONLY with keys: intent, target_location, coordinates {latitude, longitude}, timeframe, selected_agents, requires_routing, route_endpoints, requires_pfz, requires_risk_assessment, map_control, detected_language, reasoning_summary."
+            "Return JSON ONLY with keys: intent, needs_live_data, target_location, coordinates {latitude, longitude}, timeframe, selected_agents, requires_routing, route_endpoints, requires_pfz, requires_risk_assessment, map_control, detected_language, reasoning_summary."
         )
 
         history_summary = ""
@@ -73,59 +74,114 @@ class PlanningAgent:
             f"Clicked Map / GPS Coordinates: {user_location or 'None'}"
         )
 
-        # 1. Instant fast-path ONLY for short pure greetings (<1ms)
+        # 1. Fast Deterministic Pre-Router (< 5 ms) for clear queries so we avoid redundant 2s planner LLM round-trips
         import re
         from backend.services.language_service import language_service
         q_low = user_query.lower().strip()
         q_words = set(re.findall(r'\b\w+\b', q_low))
         pure_greetings = {"hi", "hello", "hey", "namaste", "namastey", "vanakkam", "vanakam", "namaskaram", "namaskar", "khemcho", "nomoshkar", "pranam", "greetings"}
+        is_short_followup = bool(chat_history and len(q_low.split()) <= 6)
 
-        if len(q_words) <= 3 and q_words.intersection(pure_greetings):
-            parsed_plan = llm_client._local_heuristic_json(system_prompt, user_query)
+        local_plan = llm_client._local_heuristic_json(system_prompt, user_query)
+        local_intent = local_plan.get("intent", "general_marine_query")
+        resolved_direct = resolve_location_name(user_query)
+
+        # Normalize fallback if Indic words missed direct English regex
+        if local_intent == "general_marine_query" and not is_short_followup:
+            norm_q, _ = language_service.translate_inbound_query(user_query)
+            if norm_q != user_query:
+                norm_plan = llm_client._local_heuristic_json(system_prompt, norm_q)
+                if norm_plan.get("intent") != "general_marine_query":
+                    local_plan = norm_plan
+                    local_intent = local_plan.get("intent", "general_marine_query")
+
+        # Determine if heuristic plan is already unambiguous and high-confidence
+        is_clear_fast_plan = (
+            (len(q_words) <= 3 and bool(q_words.intersection(pure_greetings)))
+            or local_intent in ("greeting", "project_knowledge")
+            or (local_intent in ("out_of_domain", "marine_knowledge") and not is_short_followup)
+            or (local_intent == "marine_routing" and isinstance(local_plan.get("route_endpoints"), dict) and local_plan["route_endpoints"].get("origin") and local_plan["route_endpoints"].get("destination"))
+            or (
+                local_intent in ("potential_fishing_zone", "ocean_condition_telemetry", "sea_safety_assessment", "marine_forecast", "geofencing_and_restricted_zones", "lightning_and_cyclone_alerts", "tide_and_sea_conditions")
+                and resolved_direct is not None
+                and not is_short_followup
+                and len(q_low.split()) <= 18
+            )
+        )
+
+        if is_clear_fast_plan:
+            parsed_plan = local_plan
+            det_code, det_name = llm_client.detect_language(user_query)
+            parsed_plan.setdefault("detected_language", {"code": det_code, "name": det_name})
         elif llm_client.is_available():
-            # Primary Gemini-first Planning & Map Action Decomposition
+            # Cloud LLM Planning ONLY when query is ambiguous, conversational follow-up, or complex multi-part
             parsed_plan = llm_client.generate_json(system_prompt, user_prompt, chat_history=chat_history)
             if not isinstance(parsed_plan, dict) or not parsed_plan.get("intent"):
-                parsed_plan = llm_client._local_heuristic_json(system_prompt, user_query)
+                parsed_plan = local_plan
         else:
-            # Offline heuristic fallback
-            local_plan = llm_client._local_heuristic_json(system_prompt, user_query)
-            if local_plan.get("intent") == "general_marine_query":
-                norm_q, _ = language_service.translate_inbound_query(user_query)
-                if norm_q != user_query:
-                    norm_plan = llm_client._local_heuristic_json(system_prompt, norm_q)
-                    if norm_plan.get("intent") != "general_marine_query":
-                        local_plan = norm_plan
             parsed_plan = local_plan
 
-        # Ensure required keys exist defensively
-        parsed_plan.setdefault("selected_agents", ["marine_data_retrieval_agent", "weather_intelligence_agent", "response_synthesis_agent"])
-        if not isinstance(parsed_plan["selected_agents"], list):
-            parsed_plan["selected_agents"] = ["marine_data_retrieval_agent", "response_synthesis_agent"]
-
+        # Ensure required keys exist cleanly and target ONLY agents actually needed for the question
         intent = parsed_plan.get("intent", "general_marine_query")
+        non_live_intents = {"greeting", "out_of_domain", "marine_knowledge", "project_knowledge"}
+        if intent in non_live_intents:
+            parsed_plan["needs_live_data"] = False
+        elif intent == "general_marine_query" and parsed_plan.get("needs_live_data") is None:
+            parsed_plan["needs_live_data"] = bool(resolved_direct is not None or user_location)
+        else:
+            parsed_plan.setdefault("needs_live_data", True)
 
-        # Enforce required downstream agents when operational flags are set
-        if intent == "port_inquiry":
-            for ag in ["marine_data_retrieval_agent", "weather_intelligence_agent", "risk_assessment_agent"]:
-                if ag not in parsed_plan["selected_agents"]:
-                    parsed_plan["selected_agents"].append(ag)
-            parsed_plan["requires_risk_assessment"] = True
+        needs_live = bool(parsed_plan.get("needs_live_data", True))
 
-        if parsed_plan.get("requires_pfz") or intent in ("potential_fishing_zone", "chlorophyll_sst_correlation", "productivity_decline_analysis"):
-            for ag in ["marine_data_retrieval_agent", "ocean_analytics_agent"]:
-                if ag not in parsed_plan["selected_agents"]:
-                    parsed_plan["selected_agents"].append(ag)
+        if not needs_live:
+            parsed_plan["selected_agents"] = ["planning_agent", "response_synthesis_agent"]
+            parsed_plan["requires_routing"] = False
+            parsed_plan["requires_pfz"] = False
+            parsed_plan["requires_risk_assessment"] = False
+        else:
+            parsed_plan.setdefault("selected_agents", ["marine_data_retrieval_agent", "weather_intelligence_agent", "response_synthesis_agent"])
+            if not isinstance(parsed_plan["selected_agents"], list):
+                parsed_plan["selected_agents"] = ["marine_data_retrieval_agent", "response_synthesis_agent"]
 
-        if parsed_plan.get("requires_routing") or intent in ("marine_routing", "geofencing_and_restricted_zones"):
-            for ag in ["marine_data_retrieval_agent", "geospatial_analysis_agent"]:
-                if ag not in parsed_plan["selected_agents"]:
-                    parsed_plan["selected_agents"].append(ag)
+            if intent in ("sea_safety_assessment", "port_inquiry"):
+                for ag in ["marine_data_retrieval_agent", "weather_intelligence_agent", "alert_notification_agent", "risk_assessment_agent", "geospatial_analysis_agent"]:
+                    if ag not in parsed_plan["selected_agents"]:
+                        parsed_plan["selected_agents"].append(ag)
+                parsed_plan["requires_risk_assessment"] = True
 
-        if intent in ("sea_safety_assessment", "ocean_condition_telemetry", "marine_forecast", "general_marine_query"):
-            for ag in ["marine_data_retrieval_agent", "weather_intelligence_agent", "alert_notification_agent", "risk_assessment_agent", "geospatial_analysis_agent"]:
-                if ag not in parsed_plan["selected_agents"]:
-                    parsed_plan["selected_agents"].append(ag)
+            if parsed_plan.get("requires_pfz") or intent in ("potential_fishing_zone", "chlorophyll_sst_correlation", "productivity_decline_analysis"):
+                parsed_plan["selected_agents"] = [
+                    "marine_data_retrieval_agent",
+                    "ocean_analytics_agent",
+                    "weather_intelligence_agent",
+                    "response_synthesis_agent",
+                ]
+
+            if parsed_plan.get("requires_routing") or intent == "marine_routing":
+                parsed_plan["selected_agents"] = [
+                    "marine_data_retrieval_agent",
+                    "geospatial_analysis_agent",
+                    "alert_notification_agent",
+                    "response_synthesis_agent",
+                ]
+
+            if intent in ("geofencing_and_restricted_zones", "lightning_and_cyclone_alerts"):
+                for ag in ["marine_data_retrieval_agent", "alert_notification_agent", "geospatial_analysis_agent", "weather_intelligence_agent", "risk_assessment_agent"]:
+                    if ag not in parsed_plan["selected_agents"]:
+                        parsed_plan["selected_agents"].append(ag)
+                parsed_plan["requires_risk_assessment"] = True
+
+            if intent in ("ocean_condition_telemetry", "marine_forecast", "tide_and_sea_conditions"):
+                for ag in ["marine_data_retrieval_agent", "weather_intelligence_agent"]:
+                    if ag not in parsed_plan["selected_agents"]:
+                        parsed_plan["selected_agents"].append(ag)
+                parsed_plan.setdefault("requires_risk_assessment", intent == "marine_forecast")
+
+            if intent == "general_marine_query":
+                for ag in ["marine_data_retrieval_agent", "weather_intelligence_agent", "alert_notification_agent"]:
+                    if ag not in parsed_plan["selected_agents"]:
+                        parsed_plan["selected_agents"].append(ag)
+                parsed_plan.setdefault("requires_risk_assessment", False)
 
         # Normalize route_endpoints if Gemini returned flat or partial endpoints
         raw_ep = parsed_plan.get("route_endpoints")
@@ -199,7 +255,7 @@ class PlanningAgent:
             g_lon = llm_coords.get("longitude") or llm_coords.get("lon")
             # Accept Gemini coordinates if the user didn't just refer to the clicked/session location ("here")
             refers_to_current_spot = any(w in user_query.lower() for w in ["here", "this spot", "this location", "my location", "selected point", "यहाँ", "येथे", "इथे", "இங்கே", "ഇവിടെ"])
-            active_loc_same = location_name and target_name.lower().strip() == str(location_name).lower().strip()
+            active_loc_same = bool(location_name and target_name and target_name.lower().strip() == location_name.lower().strip())
             if g_lat is not None and g_lon is not None and not refers_to_current_spot and not active_loc_same:
                 try:
                     f_lat, f_lon = float(g_lat), float(g_lon)

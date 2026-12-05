@@ -1,4 +1,5 @@
 import time
+import concurrent.futures
 from typing import Dict, Any, List
 from backend.utils.logger import logger
 from backend.data_connectors.open_meteo import open_meteo_connector
@@ -22,17 +23,20 @@ class MarineDataRetrievalAgent:
         coords = plan.get("coordinates", {})
         lat = coords.get("latitude", 13.0827)
         lon = coords.get("longitude", 80.2707)
+        need_chl = bool(
+            plan.get("requires_pfz")
+            or plan.get("intent") in ("potential_fishing_zone", "chlorophyll_sst_correlation", "productivity_decline_analysis")
+        )
 
-        logger.info(f"[{self.title}] Ingesting marine datasets for Lat: {lat}, Lon: {lon}")
+        logger.info(f"[{self.title}] Ingesting marine datasets concurrently for Lat: {lat}, Lon: {lon}")
 
-        # 1. Fetch Marine & Atmospheric data
-        marine_weather = open_meteo_connector.fetch_data(lat, lon)
-        
-        # 2. Fetch Ocean SST & Chlorophyll-a satellite data
-        ocean_data = ocean_sst_chl_connector.fetch_data(lat, lon)
-
-        # 3. Fetch In-situ buoy data if available
-        buoy_data = in_situ_connector.fetch_data(lat, lon)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            f_wx = pool.submit(open_meteo_connector.fetch_data, lat, lon)
+            f_oc = pool.submit(ocean_sst_chl_connector.fetch_data, lat, lon, need_chl)
+            f_buoy = pool.submit(in_situ_connector.fetch_data, lat, lon)
+            marine_weather = f_wx.result()
+            ocean_data = f_oc.result()
+            buoy_data = f_buoy.result()
 
         # Normalize and store observations in Supabase / Local storage
         curr_m = marine_weather.get("current", {})

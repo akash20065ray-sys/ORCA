@@ -1,5 +1,6 @@
 import time
 import uuid
+import concurrent.futures
 from typing import Dict, Any, List, Optional
 from backend.utils.logger import logger
 from backend.database.models import (
@@ -138,8 +139,8 @@ class ORCAOrchestrator:
         selected = plan.get("selected_agents", [])
         intent = plan.get("intent", "general_marine_query")
 
-        # Fast-path for pure conversational greetings, out-of-domain, general marine science & project architecture
-        if intent in ["greeting", "out_of_domain", "marine_knowledge", "project_knowledge"] and not attachment_data:
+        # Fast-path for pure conversational greetings, out-of-domain, general marine science, project info, or any non-live question
+        if (intent in ["greeting", "out_of_domain", "marine_knowledge", "project_knowledge"] or plan.get("needs_live_data") is False) and not attachment_data:
             s_start = time.time()
             synth_res = response_synthesis_agent.synthesize(
                 user_query,
@@ -214,76 +215,86 @@ class ORCAOrchestrator:
         ))
 
         # ----------------------------------------------------
-        # Step 3: Ocean Analytics Agent (Satellite EO)
+        # Steps 3–6: Run Independent Domain Agents Concurrently
         # ----------------------------------------------------
-        if "ocean_analytics_agent" in selected or plan.get("requires_pfz"):
-            o_start = time.time()
-            ocean_res = ocean_analytics_agent.execute(plan, context)
-            o_dur = round((time.time() - o_start) * 1000, 2)
-            context["ocean_analytics_agent"] = ocean_res
-            
-            execution_trace.append(AgentTraceStep(
-                agent_name="ocean_analytics_agent",
-                agent_title="3. Ocean Analytics Agent",
-                status="completed",
-                duration_ms=o_dur,
-                summary=ocean_res["summary"],
-                output_preview={"sst": ocean_res["sst_celsius"], "chl": ocean_res["chlorophyll_mg_m3"]}
-            ))
+        run_ocean = "ocean_analytics_agent" in selected or plan.get("requires_pfz")
+        run_weather = "weather_intelligence_agent" in selected
+        run_alert = "alert_notification_agent" in selected
+        run_geo = "geospatial_analysis_agent" in selected or plan.get("requires_routing")
 
-        # ----------------------------------------------------
-        # Step 4: Weather Intelligence Agent
-        # ----------------------------------------------------
-        if "weather_intelligence_agent" in selected:
-            w_start = time.time()
-            weather_res = weather_intelligence_agent.execute(plan, context)
-            w_dur = round((time.time() - w_start) * 1000, 2)
-            context["weather_intelligence_agent"] = weather_res
-            
-            execution_trace.append(AgentTraceStep(
-                agent_name="weather_intelligence_agent",
-                agent_title="4. Weather Intelligence Agent",
-                status="completed",
-                duration_ms=w_dur,
-                summary=weather_res["summary"],
-                output_preview={"wind_kts": weather_res["wind_speed_knots"], "wave_m": weather_res["wave_height_meters"]}
-            ))
+        def _exec_ocean():
+            t0 = time.time()
+            res = ocean_analytics_agent.execute(plan, context)
+            return res, round((time.time() - t0) * 1000, 2)
 
-        # ----------------------------------------------------
-        # Step 5: Alert & Notification Agent (Lightning, Cyclone)
-        # ----------------------------------------------------
-        if "alert_notification_agent" in selected:
-            a_start = time.time()
-            alert_res = alert_notification_agent.execute(plan, context)
-            a_dur = round((time.time() - a_start) * 1000, 2)
-            context["alert_notification_agent"] = alert_res
-            
-            execution_trace.append(AgentTraceStep(
-                agent_name="alert_notification_agent",
-                agent_title="5. Alert & Notification Agent",
-                status="completed",
-                duration_ms=a_dur,
-                summary=alert_res["summary"],
-                output_preview={"active_hazards": alert_res["total_hazards"]}
-            ))
+        def _exec_weather():
+            t0 = time.time()
+            res = weather_intelligence_agent.execute(plan, context)
+            return res, round((time.time() - t0) * 1000, 2)
 
-        # ----------------------------------------------------
-        # Step 6: Geospatial Analysis Agent (IMBL & Geofencing)
-        # ----------------------------------------------------
-        if "geospatial_analysis_agent" in selected or plan.get("requires_routing"):
-            g_start = time.time()
-            geo_res = geospatial_analysis_agent.execute(plan, context)
-            g_dur = round((time.time() - g_start) * 1000, 2)
-            context["geospatial_analysis_agent"] = geo_res
-            
-            execution_trace.append(AgentTraceStep(
-                agent_name="geospatial_analysis_agent",
-                agent_title="7. Geospatial Analysis Agent",
-                status="completed",
-                duration_ms=g_dur,
-                summary=geo_res["summary"],
-                output_preview={"has_routes": geo_res["has_routes"]}
-            ))
+        def _exec_alert():
+            t0 = time.time()
+            res = alert_notification_agent.execute(plan, context)
+            return res, round((time.time() - t0) * 1000, 2)
+
+        def _exec_geo():
+            t0 = time.time()
+            res = geospatial_analysis_agent.execute(plan, context)
+            return res, round((time.time() - t0) * 1000, 2)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            f_oc = pool.submit(_exec_ocean) if run_ocean else None
+            f_wx = pool.submit(_exec_weather) if run_weather else None
+            f_al = pool.submit(_exec_alert) if run_alert else None
+            f_ge = pool.submit(_exec_geo) if run_geo else None
+
+            if f_oc:
+                ocean_res, o_dur = f_oc.result()
+                context["ocean_analytics_agent"] = ocean_res
+                execution_trace.append(AgentTraceStep(
+                    agent_name="ocean_analytics_agent",
+                    agent_title="3. Ocean Analytics Agent",
+                    status="completed",
+                    duration_ms=o_dur,
+                    summary=ocean_res["summary"],
+                    output_preview={"sst": ocean_res["sst_celsius"], "chl": ocean_res["chlorophyll_mg_m3"]}
+                ))
+
+            if f_wx:
+                weather_res, w_dur = f_wx.result()
+                context["weather_intelligence_agent"] = weather_res
+                execution_trace.append(AgentTraceStep(
+                    agent_name="weather_intelligence_agent",
+                    agent_title="4. Weather Intelligence Agent",
+                    status="completed",
+                    duration_ms=w_dur,
+                    summary=weather_res["summary"],
+                    output_preview={"wind_kts": weather_res["wind_speed_knots"], "wave_m": weather_res["wave_height_meters"]}
+                ))
+
+            if f_al:
+                alert_res, a_dur = f_al.result()
+                context["alert_notification_agent"] = alert_res
+                execution_trace.append(AgentTraceStep(
+                    agent_name="alert_notification_agent",
+                    agent_title="5. Alert & Notification Agent",
+                    status="completed",
+                    duration_ms=a_dur,
+                    summary=alert_res["summary"],
+                    output_preview={"active_hazards": alert_res["total_hazards"]}
+                ))
+
+            if f_ge:
+                geo_res, g_dur = f_ge.result()
+                context["geospatial_analysis_agent"] = geo_res
+                execution_trace.append(AgentTraceStep(
+                    agent_name="geospatial_analysis_agent",
+                    agent_title="7. Geospatial Analysis Agent",
+                    status="completed",
+                    duration_ms=g_dur,
+                    summary=geo_res["summary"],
+                    output_preview={"has_routes": geo_res["has_routes"]}
+                ))
 
         # ----------------------------------------------------
         # Step 7: Risk Assessment Agent
@@ -430,8 +441,20 @@ class ORCAOrchestrator:
         routes: Optional[List[CandidateRoute]] = None,
         hazards: Optional[List[HazardAdvisory]] = None,
     ) -> Optional[Dict[str, Any]]:
-        """Builds a structured Map synchronization payload for the interactive Leaflet + Windy UI."""
+        """Builds a structured Map synchronization payload ONLY when intent warrants map changes."""
+        q_low = user_query.lower()
+        explicit_map_request = any(
+            k in q_low for k in [
+                "on map", "on the map", "show map", "pan to", "zoom to", "locate ", "show route",
+                "show pfz", "show waves", "show wind", "show currents", "show layer", "plot route",
+                "नक्शे पर", "मैप पर", "नकाशावर", "வரைபடத்தில்", "മാപ്പിൽ"
+            ]
+        )
+
+        # Do NOT hijack/pan/overlay the map for conversational, general Q&A, project info, or non-live chat
         if intent in ("greeting", "out_of_domain", "project_knowledge"):
+            return None
+        if (intent == "marine_knowledge" or plan.get("needs_live_data") is False) and not explicit_map_request:
             return None
 
         generic_locs = {
@@ -443,7 +466,6 @@ class ORCAOrchestrator:
         lat = coords.get("latitude")
         lon = coords.get("longitude")
         target_loc = str(plan.get("target_location") or "")
-        q_low = user_query.lower()
 
         # Layer toggles
         valid_layers = {"pfz", "routes", "buoys", "cyclone", "ais", "lighthouses", "tss", "bathymetry", "trenches", "ports", "mpa", "restricted"}

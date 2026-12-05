@@ -45,7 +45,7 @@ class TranscribeAudioRequest(BaseModel):
     language: Optional[str] = "auto"
 
 @router.post("", response_model=OrchestrationResult)
-async def process_chat_query(req: ChatRequest):
+def process_chat_query(req: ChatRequest):
     if not req.query or not req.query.strip():
         raise HTTPException(status_code=400, detail="Query text cannot be empty.")
     
@@ -155,8 +155,9 @@ async def stream_chat_query(req: ChatRequest):
             yield f"data: {json.dumps({'stage': 'agents', 'agent': 'Multi-Agent Collective', 'message': 'Dispatching to Weather, Route, Safety, Fleet & PFZ neural models...', 'timestamp': time.time()})}\n\n"
             await asyncio.sleep(0.08)
 
-            # Process orchestration
-            result = orca_orchestrator.process_query(
+            # Process orchestration off the event loop
+            result = await asyncio.to_thread(
+                orca_orchestrator.process_query,
                 user_query=req.query.strip(),
                 user_location=user_coords,
                 language=req.language or "auto",
@@ -190,7 +191,7 @@ async def stream_chat_query(req: ChatRequest):
     return StreamingResponse(sse_event_generator(), media_type="text/event-stream")
 
 @router.post("/transcribe")
-async def transcribe_voice_audio(req: TranscribeAudioRequest) -> Dict[str, Any]:
+def transcribe_voice_audio(req: TranscribeAudioRequest) -> Dict[str, Any]:
     """
     Transcribes recorded voice audio directly into the spoken language's authentic native script
     (e.g., Hindi speech -> Devanagari Hindi directly, Marathi -> Devanagari, Tamil -> Tamil, English -> English).
@@ -206,7 +207,7 @@ async def transcribe_voice_audio(req: TranscribeAudioRequest) -> Dict[str, Any]:
     return res
 
 @router.post("/voice")
-async def process_voice_chat(req: VoiceChatRequest):
+def process_voice_chat(req: VoiceChatRequest):
     """Accepts voice transcript or audio query and produces marine speech-ready output."""
     raw_query = (req.transcript or "").strip()
     if not raw_query and not req.audio_base64:
