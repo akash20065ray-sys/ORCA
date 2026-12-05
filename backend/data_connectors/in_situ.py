@@ -19,7 +19,7 @@ class InSituSensorConnector(BaseDataConnector):
         super().__init__(name="National Data Buoy Programme & Coastal Tide Gauges", source_id="in_situ_sensors", ttl_seconds=900)
         self.marine_api_url = "https://marine-api.open-meteo.com/v1/marine"
         self._cooldown_until = 0.0
-        self.buoys = [
+        self.buoys: List[Dict[str, Any]] = [
             {"id": "BUOY-BD08", "name": "OMNI Deep Sea Buoy BD08", "lat": 18.20, "lon": 89.70, "region": "Bay of Bengal", "depth_m": 2200, "basin": "bay_of_bengal"},
             {"id": "BUOY-BD09", "name": "OMNI Deep Sea Buoy BD09", "lat": 17.50, "lon": 89.10, "region": "Bay of Bengal", "depth_m": 2100, "basin": "bay_of_bengal"},
             {"id": "BUOY-BD11", "name": "OMNI Coastal Moored Buoy BD11", "lat": 13.50, "lon": 84.00, "region": "Off Chennai / Bay of Bengal", "depth_m": 3100, "basin": "bay_of_bengal"},

@@ -1,11 +1,12 @@
 import httpx
 import time
 import math
+import concurrent.futures
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, Optional, List, Tuple
 from backend.config import settings
 from backend.utils.logger import logger
-from backend.data_connectors.base import BaseDataConnector
+from backend.data_connectors.base import BaseDataConnector, get_shared_http_client
 from backend.database.models import MarineObservation, FreshnessStatus, QualityFlag
 
 class OpenMeteoMarineConnector(BaseDataConnector):
@@ -31,12 +32,15 @@ class OpenMeteoMarineConnector(BaseDataConnector):
         if cached:
             return cached
 
+        forecast_days = max(2, min(7, math.ceil(forecast_hours / 24.0) + 1))
+
         # Construct API parameters
         marine_params = {
             "latitude": latitude,
             "longitude": longitude,
             "hourly": "wave_height,wave_direction,wave_period,wind_wave_height,swell_wave_height,swell_wave_period,sea_level_height_msl",
             "current": "wave_height,wave_direction,wave_period,wind_wave_height,swell_wave_height,sea_level_height_msl,ocean_current_velocity,ocean_current_direction",
+            "forecast_days": forecast_days,
             "timezone": "auto"
         }
         
@@ -45,26 +49,31 @@ class OpenMeteoMarineConnector(BaseDataConnector):
             "longitude": longitude,
             "current": "temperature_2m,wind_speed_10m,wind_direction_10m,wind_gusts_10m,surface_pressure,visibility,weather_code",
             "hourly": "temperature_2m,wind_speed_10m,wind_direction_10m,wind_gusts_10m,surface_pressure,visibility,weather_code",
+            "forecast_days": forecast_days,
             "timezone": "auto"
         }
 
         retrieved_at = datetime.now(timezone.utc).isoformat()
         
-        marine_data = None
-        weather_data = None
+        marine_data: Optional[Dict[str, Any]] = None
+        weather_data: Optional[Dict[str, Any]] = None
         is_live = False
 
         if time.time() >= self._cooldown_until:
             try:
-                with httpx.Client(timeout=httpx.Timeout(6.0, connect=3.5, read=4.5)) as client:
-                    m_res = client.get(self.marine_url, params=marine_params)
-                    if m_res.status_code == 200:
-                        marine_data = m_res.json()
-                        
-                    w_res = client.get(self.weather_url, params=weather_params)
-                    if w_res.status_code == 200:
-                        weather_data = w_res.json()
-                        
+                client = get_shared_http_client()
+                timeout = httpx.Timeout(5.5, connect=2.5, read=4.5)
+
+                def _get_json(url: str, params: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+                    res = client.get(url, params=params, timeout=timeout)
+                    return res.json() if res.status_code == 200 else None
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                    f_m = pool.submit(_get_json, self.marine_url, marine_params)
+                    f_w = pool.submit(_get_json, self.weather_url, weather_params)
+                    marine_data = f_m.result()
+                    weather_data = f_w.result()
+
                 if marine_data and weather_data:
                     is_live = True
                     self._cooldown_until = 0.0
@@ -72,7 +81,7 @@ class OpenMeteoMarineConnector(BaseDataConnector):
                 self._cooldown_until = time.time() + 10.0
                 logger.warning(f"Open-Meteo live API request failed or timed out ({e}). Utilizing calibrated marine physical model.")
 
-        if not is_live:
+        if not is_live or marine_data is None or weather_data is None:
             # Calibrated physically realistic oceanographic values based on region & coordinates
             marine_data, weather_data = self._generate_calibrated_ocean_weather(latitude, longitude)
 

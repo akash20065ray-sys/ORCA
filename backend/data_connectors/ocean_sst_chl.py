@@ -5,7 +5,7 @@ import time
 import concurrent.futures
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional, Tuple
-from backend.data_connectors.base import BaseDataConnector
+from backend.data_connectors.base import BaseDataConnector, get_shared_http_client
 from backend.database.models import FreshnessStatus, QualityFlag
 from backend.utils.logger import logger
 
@@ -46,11 +46,12 @@ class OceanSSTChlorophyllConnector(BaseDataConnector):
             "timezone": "auto",
         }
         last_err: Optional[Exception] = None
+        client = get_shared_http_client()
+        timeout = httpx.Timeout(6.5, connect=2.5, read=5.0)
         for attempt in range(2):
             try:
-                with httpx.Client(timeout=httpx.Timeout(10.0, connect=5.0, read=8.0)) as client:
-                    res = client.get(self.marine_api_url, params=params)
-                    if res.status_code == 200:
+                res = client.get(self.marine_api_url, params=params, timeout=timeout)
+                if res.status_code == 200:
                         payload = res.json()
                         points = payload if isinstance(payload, list) else [payload]
                         c_curr = points[0].get("current", {}) if points else {}
@@ -105,52 +106,60 @@ class OceanSSTChlorophyllConnector(BaseDataConnector):
             ("noaacwN20VIIRSchlaDaily", f"chlor_a[(last)][(0.0)][({lat_lo:.3f}):({lat_hi:.3f})][({lon_lo:.3f}):({lon_hi:.3f})]"),
         ]
         try:
-            with httpx.Client(timeout=httpx.Timeout(6.0, connect=3.0, read=5.0), follow_redirects=True) as client:
-                for ds_id, query_expr in candidates:
-                    try:
-                        url = f"{self.noaa_erddap_base}/{ds_id}.json?{query_expr}"
-                        res = client.get(url)
-                        if res.status_code != 200:
-                            continue
-                        rows = res.json().get("table", {}).get("rows", [])
-                        valid = [row for row in rows if len(row) >= 5 and row[4] is not None and 0.01 <= float(row[4]) <= 30.0]
-                        if valid:
-                            vals = [float(r[4]) for r in valid]
-                            # Prefer median offshore pixel to avoid turbid surf-zone spikes
-                            med_chl = statistics.median(vals)
-                            out["chl_a"] = round(med_chl, 3)
-                            out["obs_time"] = str(valid[0][0])
-                            out["dataset"] = ds_id
-                            out["is_live"] = True
-                            self._chl_cooldown_until = 0.0
-                            return out
-                    except Exception:
+            client = get_shared_http_client()
+            timeout = httpx.Timeout(4.5, connect=2.5, read=4.0)
+            for ds_id, query_expr in candidates:
+                try:
+                    url = f"{self.noaa_erddap_base}/{ds_id}.json?{query_expr}"
+                    res = client.get(url, timeout=timeout)
+                    if res.status_code != 200:
                         continue
+                    rows = res.json().get("table", {}).get("rows", [])
+                    valid = [row for row in rows if len(row) >= 5 and row[4] is not None and 0.01 <= float(row[4]) <= 30.0]
+                    if valid:
+                        vals = [float(r[4]) for r in valid]
+                        med_chl = statistics.median(vals)
+                        out["chl_a"] = round(med_chl, 3)
+                        out["obs_time"] = str(valid[0][0])
+                        out["dataset"] = ds_id
+                        out["is_live"] = True
+                        self._chl_cooldown_until = 0.0
+                        return out
+                except Exception:
+                    continue
         except Exception as e:
-            self._chl_cooldown_until = time.time() + 20.0
+            self._chl_cooldown_until = time.time() + 60.0
             logger.warning(f"NOAA CoastWatch Chlorophyll fetch failed ({e}).")
 
         return out
 
-    def fetch_data(self, latitude: float, longitude: float) -> Dict[str, Any]:
-        cache_key = self._get_cache_key(lat=round(latitude, 2), lon=round(longitude, 2))
-        cached = self.get_from_cache(cache_key)
-        if cached:
-            return cached
+    def fetch_data(self, latitude: float, longitude: float, include_chlorophyll: bool = True) -> Dict[str, Any]:
+        full_key = self._get_cache_key(lat=round(latitude, 2), lon=round(longitude, 2))
+        cached_full = self.get_from_cache(full_key)
+        if cached_full:
+            return cached_full
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            f_om = pool.submit(self._fetch_open_meteo_stencil, latitude, longitude)
-            f_chl = pool.submit(self._fetch_noaa_chlorophyll, latitude, longitude)
-            om_res = f_om.result()
-            chl_res = f_chl.result()
+        if not include_chlorophyll:
+            fast_key = self._get_cache_key(lat=round(latitude, 2), lon=round(longitude, 2), chl="0")
+            cached_fast = self.get_from_cache(fast_key)
+            if cached_fast:
+                return cached_fast
+            om_res = self._fetch_open_meteo_stencil(latitude, longitude)
+            chl_res = {"chl_a": None, "obs_time": None, "dataset": None, "is_live": False}
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                f_om = pool.submit(self._fetch_open_meteo_stencil, latitude, longitude)
+                f_chl = pool.submit(self._fetch_noaa_chlorophyll, latitude, longitude)
+                om_res = f_om.result()
+                chl_res = f_chl.result()
 
         is_live_sst = om_res["is_live"]
         is_live_chl = chl_res["is_live"]
 
-        if is_live_sst:
-            sst = om_res["sst"]
-            current_vel_kmh = om_res["current_vel_kmh"] if om_res["current_vel_kmh"] is not None else 0.8
-            current_dir = om_res["current_dir"] if om_res["current_dir"] is not None else 180.0
+        if is_live_sst and om_res["sst"] is not None:
+            sst = float(om_res["sst"])
+            current_vel_kmh = float(om_res["current_vel_kmh"]) if om_res["current_vel_kmh"] is not None else 0.8
+            current_dir = float(om_res["current_dir"]) if om_res["current_dir"] is not None else 180.0
             obs_time = om_res["obs_time"] or datetime.now(timezone.utc).isoformat()
         else:
             base_sst = 28.5 + (math.sin(latitude * 0.12) * 1.2) - (math.cos(longitude * 0.08) * 0.6)
@@ -162,12 +171,12 @@ class OceanSSTChlorophyllConnector(BaseDataConnector):
         current_vel_ms = round(current_vel_kmh / 3.6, 2)
 
         if om_res["sst_gradient"] is not None:
-            sst_gradient = om_res["sst_gradient"]
+            sst_gradient = float(om_res["sst_gradient"])
         else:
             sst_gradient = 0.0
 
-        if is_live_chl:
-            chl_a = chl_res["chl_a"]
+        if is_live_chl and chl_res["chl_a"] is not None:
+            chl_a = float(chl_res["chl_a"])
             chl_timestamp = chl_res["obs_time"]
             chl_source = f"NOAA CoastWatch ERDDAP ({chl_res['dataset']})"
         else:
@@ -211,17 +220,23 @@ class OceanSSTChlorophyllConnector(BaseDataConnector):
             "is_live_chlorophyll": is_live_chl,
         }
 
+        cache_key = full_key if include_chlorophyll else self._get_cache_key(lat=round(latitude, 2), lon=round(longitude, 2), chl="0")
         self.set_cache(cache_key, result)
         return result
 
     def scan_offshore_candidates(self, coords: List[Tuple[float, float]]) -> List[Dict[str, Any]]:
         """
-        Scans an entire list of candidate ocean coordinates in two concurrent batched spatial requests:
-        1. Single batched Open-Meteo Marine request for (center, +d_lat, +d_lon) per point -> real SST, ΔT/km, currents, waves, swell, period.
-        2. Single NOAA CoastWatch ERDDAP spatial bounding-box request -> real VIIRS/OLCI Chlorophyll-a pixel matching per point.
+        Scans an entire list of candidate ocean coordinates in concurrent batched spatial requests
+        with a 15-minute TTL cache so repeated fleet/threshold adjustments return instantaneously.
         """
         if not coords:
             return []
+
+        coords_sig = "|".join(f"{round(c[0], 2):.2f},{round(c[1], 2):.2f}" for c in coords)
+        scan_cache_key = self._get_cache_key(scan=coords_sig)
+        cached_scan = self.get_from_cache(scan_cache_key)
+        if cached_scan:
+            return cached_scan
 
         d = 0.08
         min_lat = min(c[0] for c in coords)
@@ -238,30 +253,38 @@ class OceanSSTChlorophyllConnector(BaseDataConnector):
             om_lats.extend([f"{lat:.4f}", f"{n_lat:.4f}", f"{lat:.4f}"])
             om_lons.extend([f"{lon:.4f}", f"{lon:.4f}", f"{e_lon:.4f}"])
 
+        shared_client = get_shared_http_client()
+
         def _fetch_om_batch() -> Tuple[Optional[List[Dict[str, Any]]], bool]:
+            if time.time() < self._sst_cooldown_until:
+                return None, False
+            timeout = httpx.Timeout(8.0, connect=3.0, read=6.0)
             for attempt in range(2):
                 try:
-                    with httpx.Client(timeout=httpx.Timeout(12.0, connect=5.0, read=10.0)) as client:
-                        res = client.get(
-                            self.marine_api_url,
-                            params={
-                                "latitude": ",".join(om_lats),
-                                "longitude": ",".join(om_lons),
-                                "current": "sea_surface_temperature,ocean_current_velocity,ocean_current_direction,wave_height,swell_wave_height,wave_period",
-                                "timezone": "auto",
-                            },
-                        )
-                        if res.status_code == 200:
-                            payload = res.json()
-                            items = payload if isinstance(payload, list) else [payload]
-                            if len(items) >= len(om_lats):
-                                return items, True
+                    res = shared_client.get(
+                        self.marine_api_url,
+                        params={
+                            "latitude": ",".join(om_lats),
+                            "longitude": ",".join(om_lons),
+                            "current": "sea_surface_temperature,ocean_current_velocity,ocean_current_direction,wave_height,swell_wave_height,wave_period",
+                            "timezone": "auto",
+                        },
+                        timeout=timeout,
+                    )
+                    if res.status_code == 200:
+                        payload = res.json()
+                        items = payload if isinstance(payload, list) else [payload]
+                        if len(items) >= len(om_lats):
+                            return items, True
                 except Exception as e:
                     if attempt == 1:
+                        self._sst_cooldown_until = time.time() + 10.0
                         logger.warning(f"PFZ 2D Open-Meteo Marine lattice scan failed ({e}).")
             return None, False
 
         def _fetch_erddap_box() -> Tuple[List[Tuple[float, float, float]], Optional[str], Optional[str]]:
+            if time.time() < self._chl_cooldown_until:
+                return [], None, None
             lat_hi = min(89.5, max_lat + 0.22)
             lat_lo = max(-89.5, min_lat - 0.22)
             lon_lo = min_lon - 0.22
@@ -271,50 +294,53 @@ class OceanSSTChlorophyllConnector(BaseDataConnector):
                 ("noaacwN20VIIRSchlaDaily", f"chlor_a[(last)][(0.0)][({lat_lo:.3f}):({lat_hi:.3f})][({lon_lo:.3f}):({lon_hi:.3f})]"),
             ]
             try:
-                with httpx.Client(timeout=httpx.Timeout(10.0, connect=4.0, read=8.0), follow_redirects=True) as client:
-                    for ds_id, expr in erddap_cands:
-                        try:
-                            url = f"{self.noaa_erddap_base}/{ds_id}.json?{expr}"
-                            res = client.get(url)
-                            if res.status_code != 200:
-                                continue
-                            rows = res.json().get("table", {}).get("rows", [])
-                            pixels: List[Tuple[float, float, float]] = []
-                            obs_t: Optional[str] = None
-                            for r in rows:
-                                if len(r) >= 5 and r[2] is not None and r[3] is not None and r[4] is not None:
-                                    val = float(r[4])
-                                    if 0.01 <= val <= 30.0:
-                                        pixels.append((float(r[2]), float(r[3]), val))
-                                        if obs_t is None:
-                                            obs_t = str(r[0])
-                            if pixels:
-                                return pixels, ds_id, obs_t
-                        except Exception:
+                timeout = httpx.Timeout(5.0, connect=2.5, read=4.5)
+                for ds_id, expr in erddap_cands:
+                    try:
+                        url = f"{self.noaa_erddap_base}/{ds_id}.json?{expr}"
+                        res = shared_client.get(url, timeout=timeout)
+                        if res.status_code != 200:
                             continue
+                        rows = res.json().get("table", {}).get("rows", [])
+                        pixels: List[Tuple[float, float, float]] = []
+                        obs_t: Optional[str] = None
+                        for r in rows:
+                            if len(r) >= 5 and r[2] is not None and r[3] is not None and r[4] is not None:
+                                val = float(r[4])
+                                if 0.01 <= val <= 30.0:
+                                    pixels.append((float(r[2]), float(r[3]), val))
+                                    if obs_t is None:
+                                        obs_t = str(r[0])
+                        if pixels:
+                            self._chl_cooldown_until = 0.0
+                            return pixels, ds_id, obs_t
+                    except Exception:
+                        continue
             except Exception as e:
                 logger.warning(f"PFZ 2D NOAA ERDDAP spatial scan failed ({e}).")
+            self._chl_cooldown_until = time.time() + 60.0
             return [], None, None
 
         def _fetch_weather_batch() -> Tuple[Optional[List[Dict[str, Any]]], bool]:
             w_lats = ",".join(f"{c[0]:.4f}" for c in coords)
             w_lons = ",".join(f"{c[1]:.4f}" for c in coords)
+            timeout = httpx.Timeout(7.0, connect=2.5, read=5.0)
             for attempt in range(2):
                 try:
-                    with httpx.Client(timeout=httpx.Timeout(10.0, connect=4.0, read=8.0)) as client:
-                        res = client.get(
-                            "https://api.open-meteo.com/v1/forecast",
-                            params={
-                                "latitude": w_lats,
-                                "longitude": w_lons,
-                                "current": "wind_speed_10m,surface_pressure",
-                                "timezone": "auto",
-                            },
-                        )
-                        if res.status_code == 200:
-                            payload = res.json()
-                            items = payload if isinstance(payload, list) else [payload]
-                            return items, True
+                    res = shared_client.get(
+                        "https://api.open-meteo.com/v1/forecast",
+                        params={
+                            "latitude": w_lats,
+                            "longitude": w_lons,
+                            "current": "wind_speed_10m,surface_pressure",
+                            "timezone": "auto",
+                        },
+                        timeout=timeout,
+                    )
+                    if res.status_code == 200:
+                        payload = res.json()
+                        items = payload if isinstance(payload, list) else [payload]
+                        return items, True
                 except Exception as e:
                     if attempt == 1:
                         logger.warning(f"PFZ 2D Open-Meteo Forecast scan failed ({e}).")
@@ -422,6 +448,7 @@ class OceanSSTChlorophyllConnector(BaseDataConnector):
                 "chlorophyll_timestamp": chl_obs_t,
             })
 
+        self.set_cache(scan_cache_key, results)
         return results
 
     def get_regional_grid(self, center_lat: float, center_lon: float, radius_deg: float = 2.0, step: float = 0.8) -> List[Dict[str, Any]]:

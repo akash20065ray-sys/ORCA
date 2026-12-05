@@ -1,48 +1,74 @@
 import httpx
 import math
+import time
+import concurrent.futures
 from datetime import datetime, timezone, timedelta
 from typing import Dict, List, Any, Optional
-from backend.data_connectors.base import BaseDataConnector
+from backend.data_connectors.base import BaseDataConnector, get_shared_http_client
 from backend.database.models import HazardAdvisory, FreshnessStatus, QualityFlag
 from backend.utils.logger import logger
 
-# Advisory monitoring regions with their representative coordinates
-ADVISORY_REGIONS = [
+# Advisory monitoring regions with their representative coordinates across all Indian coastal states & islands
+ADVISORY_REGIONS: List[Dict[str, Any]] = [
     {
-        "region": "Southwest Bay of Bengal & Coastal Tamil Nadu",
-        "lat": 12.5, "lon": 80.5,
-        "affected_zones": ["Chennai", "Puducherry", "Nagapattinam", "Krishnapatnam"],
-        "type_priority": ["LIGHTNING", "HIGH_WAVE"]
+        "region": "Gujarat Coast & Northern Arabian Sea",
+        "lat": 21.0, "lon": 70.0,
+        "affected_zones": ["Veraval", "Porbandar", "Kandla", "Okha", "Mangrol", "Jakhau", "Gujarat"],
+        "type_priority": ["SQUALL", "HIGH_WAVE"]
+    },
+    {
+        "region": "Maharashtra Coast & Konkan Sea",
+        "lat": 18.2, "lon": 72.7,
+        "affected_zones": ["Mumbai", "Sassoon Dock", "Alibaug", "Ratnagiri", "Malvan", "Maharashtra", "Konkan"],
+        "type_priority": ["HIGH_WAVE", "SQUALL"]
+    },
+    {
+        "region": "Goa & Karnataka Coastal Belt",
+        "lat": 14.0, "lon": 74.1,
+        "affected_zones": ["Goa", "Mormugao", "Panaji", "Karwar", "Malpe", "Mangalore", "Karnataka"],
+        "type_priority": ["HIGH_WAVE", "ROUGH_SEA"]
+    },
+    {
+        "region": "Kerala Coast & South Arabian Sea",
+        "lat": 10.0, "lon": 75.8,
+        "affected_zones": ["Kochi", "Munambam", "Beypore", "Neendakara", "Vizhinjam", "Kerala"],
+        "type_priority": ["ROUGH_SEA", "HIGH_WAVE"]
+    },
+    {
+        "region": "Lakshadweep Archipelago Sea",
+        "lat": 10.2, "lon": 72.6,
+        "affected_zones": ["Lakshadweep", "Kavaratti", "Agatti", "Minicoy"],
+        "type_priority": ["HIGH_WAVE", "SQUALL"]
     },
     {
         "region": "South Tamil Nadu & Gulf of Mannar",
         "lat": 8.8, "lon": 78.5,
-        "affected_zones": ["Gulf of Mannar", "Tuticorin", "Kanyakumari", "Rameshwaram"],
+        "affected_zones": ["Gulf of Mannar", "Tuticorin", "Kanyakumari", "Rameshwaram", "Tamil Nadu"],
         "type_priority": ["HIGH_WAVE", "ROUGH_SEA"]
     },
     {
-        "region": "Westcentral and adjoining North Bay of Bengal",
-        "lat": 18.5, "lon": 85.0,
-        "affected_zones": ["Visakhapatnam", "Paradip", "Puri", "Dhamra"],
+        "region": "North Tamil Nadu & Puducherry Coast",
+        "lat": 12.5, "lon": 80.5,
+        "affected_zones": ["Chennai", "Kasimedu", "Ennore", "Puducherry", "Nagapattinam", "Tamil Nadu"],
+        "type_priority": ["LIGHTNING", "HIGH_WAVE"]
+    },
+    {
+        "region": "Andhra Pradesh Coast & Central Bay of Bengal",
+        "lat": 16.5, "lon": 82.0,
+        "affected_zones": ["Visakhapatnam", "Kakinada", "Machilipatnam", "Krishnapatnam", "Andhra Pradesh"],
         "type_priority": ["CYCLONE", "HIGH_WAVE"]
     },
     {
-        "region": "Kerala Coast & Lakshadweep Sea",
-        "lat": 10.0, "lon": 75.5,
-        "affected_zones": ["Kochi", "Lakshadweep", "Kavaratti", "Mangalore"],
-        "type_priority": ["ROUGH_SEA", "HIGH_WAVE"]
+        "region": "Odisha & West Bengal Coast (North Bay of Bengal)",
+        "lat": 20.5, "lon": 87.2,
+        "affected_zones": ["Paradip", "Puri", "Dhamra", "Gopalpur", "Petuaghat", "Haldia", "Kolkata", "Odisha", "West Bengal"],
+        "type_priority": ["CYCLONE", "SQUALL"]
     },
     {
-        "region": "Gujarat Coast & Northern Arabian Sea",
-        "lat": 21.0, "lon": 70.0,
-        "affected_zones": ["Veraval", "Porbandar", "Kandla"],
+        "region": "Andaman & Nicobar Islands Sea",
+        "lat": 11.6, "lon": 92.7,
+        "affected_zones": ["Andaman", "Nicobar", "Port Blair", "Junglighat"],
         "type_priority": ["SQUALL", "HIGH_WAVE"]
-    },
-    {
-        "region": "Maharashtra Coast & Central Arabian Sea",
-        "lat": 18.5, "lon": 72.5,
-        "affected_zones": ["Mumbai", "Ratnagiri", "Goa"],
-        "type_priority": ["HIGH_WAVE", "SQUALL"]
     }
 ]
 
@@ -66,57 +92,69 @@ class MarineAdvisoriesConnector(BaseDataConnector):
         self.gdacs_tc_url = "https://www.gdacs.org/gdacsapi/api/events/geteventlist/SEARCH?eventlist=TC"
         self._last_refresh = None
         self._cooldown_until = 0.0
+        self._gdacs_cooldown_until = 0.0
 
     def _fetch_all_regions_batched(self, regions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Fetches live marine + weather conditions for all target regions in 2 fast batched HTTP calls."""
+        """Fetches live marine + weather conditions for all target regions in 2 concurrent batched HTTP calls."""
         defaults = [
             {
                 "wind_speed_kmh": 15.0, "wind_gusts_kmh": 22.0,
-                "wave_height_m": 1.2, "swell_height_m": 0.9,
-                "pressure_hpa": 1012.0, "weather_code": 1, "is_live": False
+                "wave_height_m": 0.75, "swell_height_m": 0.55,
+                "pressure_hpa": 1012.0, "weather_code": 1,
+                "marine_live": False, "weather_live": False, "is_live": False
             }
             for _ in regions
         ]
-        import time
         if not regions or time.time() < self._cooldown_until:
             return defaults
 
         lats = ",".join(str(r["lat"]) for r in regions)
         lons = ",".join(str(r["lon"]) for r in regions)
         try:
-            with httpx.Client(timeout=httpx.Timeout(6.0, connect=3.0, read=5.0)) as client:
-                m_res = client.get(self.marine_api_url, params={
-                    "latitude": lats, "longitude": lons,
-                    "current": "wave_height,swell_wave_height,wave_period", "timezone": "auto"
-                })
-                w_res = client.get(self.weather_api_url, params={
-                    "latitude": lats, "longitude": lons,
-                    "current": "wind_speed_10m,wind_gusts_10m,surface_pressure,weather_code", "timezone": "auto"
-                })
+            client = get_shared_http_client()
+            timeout = httpx.Timeout(5.0, connect=2.5, read=4.0)
+            m_params = {"latitude": lats, "longitude": lons, "current": "wave_height,swell_wave_height,wave_period", "timezone": "auto"}
+            w_params = {"latitude": lats, "longitude": lons, "current": "wind_speed_10m,wind_gusts_10m,surface_pressure,weather_code", "timezone": "auto"}
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                f_m = pool.submit(client.get, self.marine_api_url, params=m_params, timeout=timeout)
+                f_w = pool.submit(client.get, self.weather_api_url, params=w_params, timeout=timeout)
+                m_res = f_m.result()
+                w_res = f_w.result()
 
-                m_list = (m_res.json() if isinstance(m_res.json(), list) else [m_res.json()]) if m_res.status_code == 200 else []
-                w_list = (w_res.json() if isinstance(w_res.json(), list) else [w_res.json()]) if w_res.status_code == 200 else []
+            m_list = (m_res.json() if isinstance(m_res.json(), list) else [m_res.json()]) if m_res.status_code == 200 else []
+            w_list = (w_res.json() if isinstance(w_res.json(), list) else [w_res.json()]) if w_res.status_code == 200 else []
 
-                for i in range(len(regions)):
-                    if i < len(m_list):
-                        m_c = m_list[i].get("current", {})
-                        if m_c.get("wave_height") is not None:
-                            defaults[i]["wave_height_m"] = round(float(m_c["wave_height"]), 2)
-                        if m_c.get("swell_wave_height") is not None:
-                            defaults[i]["swell_height_m"] = round(float(m_c["swell_wave_height"]), 2)
-                    if i < len(w_list):
-                        w_c = w_list[i].get("current", {})
-                        if w_c.get("wind_speed_10m") is not None:
-                            defaults[i]["wind_speed_kmh"] = round(float(w_c["wind_speed_10m"]), 1)
-                        if w_c.get("wind_gusts_10m") is not None:
-                            defaults[i]["wind_gusts_kmh"] = round(float(w_c["wind_gusts_10m"]), 1)
-                        if w_c.get("surface_pressure") is not None:
-                            defaults[i]["pressure_hpa"] = round(float(w_c["surface_pressure"]), 1)
-                        if w_c.get("weather_code") is not None:
-                            defaults[i]["weather_code"] = int(w_c["weather_code"])
-                        defaults[i]["is_live"] = True
+            for i in range(len(regions)):
+                if i < len(m_list):
+                    m_c = m_list[i].get("current", {})
+                    if m_c.get("wave_height") is not None:
+                        defaults[i]["wave_height_m"] = round(float(m_c["wave_height"]), 2)
+                        defaults[i]["marine_live"] = True
+                    if m_c.get("swell_wave_height") is not None:
+                        defaults[i]["swell_height_m"] = round(float(m_c["swell_wave_height"]), 2)
+                if i < len(w_list):
+                    w_c = w_list[i].get("current", {})
+                    if w_c.get("wind_speed_10m") is not None:
+                        defaults[i]["wind_speed_kmh"] = round(float(w_c["wind_speed_10m"]), 1)
+                        defaults[i]["weather_live"] = True
+                    if w_c.get("wind_gusts_10m") is not None:
+                        defaults[i]["wind_gusts_kmh"] = round(float(w_c["wind_gusts_10m"]), 1)
+                    if w_c.get("surface_pressure") is not None:
+                        defaults[i]["pressure_hpa"] = round(float(w_c["surface_pressure"]), 1)
+                    if w_c.get("weather_code") is not None:
+                        defaults[i]["weather_code"] = int(w_c["weather_code"])
 
-                self._cooldown_until = 0.0
+                # If live wind succeeded while marine wave feed was unavailable/rate-limited,
+                # derive realistic wind-correlated sea-state estimate instead of identical defaults.
+                if defaults[i]["weather_live"] and not defaults[i]["marine_live"]:
+                    w_kmh = defaults[i]["wind_speed_kmh"]
+                    est_wave = round(max(0.35, min(3.2, 0.25 + 0.032 * w_kmh)), 2)
+                    defaults[i]["wave_height_m"] = est_wave
+                    defaults[i]["swell_height_m"] = round(max(0.25, est_wave * 0.72), 2)
+
+                defaults[i]["is_live"] = defaults[i]["marine_live"] or defaults[i]["weather_live"]
+
+            self._cooldown_until = 0.0
         except Exception as e:
             self._cooldown_until = time.time() + 15.0
             logger.warning(f"Batched live advisory fetch failed ({e}); using fallback conditions for 15s.")
@@ -126,50 +164,57 @@ class MarineAdvisoriesConnector(BaseDataConnector):
     def _fetch_gdacs_indian_ocean_cyclones(self) -> List[HazardAdvisory]:
         """Fetches real active/recent (<=48h) Tropical Cyclones in Northern Indian Ocean from GDACS."""
         out: List[HazardAdvisory] = []
+        if time.time() < self._gdacs_cooldown_until:
+            return out
         try:
-            with httpx.Client(timeout=httpx.Timeout(5.0, connect=2.5, read=4.0)) as client:
-                r = client.get(self.gdacs_tc_url)
-                if r.status_code != 200:
-                    return out
-                features = r.json().get("features", [])
-                now = datetime.now(timezone.utc)
-                cutoff = now - timedelta(hours=48)
-                for feat in features:
-                    props = feat.get("properties", {})
-                    coords = feat.get("geometry", {}).get("coordinates", [])
-                    if len(coords) < 2:
+            client = get_shared_http_client()
+            r = client.get(self.gdacs_tc_url, timeout=httpx.Timeout(4.0, connect=2.0, read=3.5))
+            if r.status_code != 200:
+                return out
+            features = r.json().get("features", [])
+            now = datetime.now(timezone.utc)
+            cutoff = now - timedelta(hours=48)
+            for feat in features:
+                props = feat.get("properties", {})
+                coords = feat.get("geometry", {}).get("coordinates", [])
+                if len(coords) < 2:
+                    continue
+                c_lon, c_lat = float(coords[0]), float(coords[1])
+                if not (0.0 <= c_lat <= 30.0 and 50.0 <= c_lon <= 100.0):
+                    continue
+                todate_raw = str(props.get("todate") or "").replace("Z", "+00:00")
+                try:
+                    todate_dt = datetime.fromisoformat(todate_raw)
+                    if todate_dt.tzinfo is None:
+                        todate_dt = todate_dt.replace(tzinfo=timezone.utc)
+                    if todate_dt < cutoff:
                         continue
-                    c_lon, c_lat = float(coords[0]), float(coords[1])
-                    if not (0.0 <= c_lat <= 30.0 and 50.0 <= c_lon <= 100.0):
-                        continue
-                    todate_raw = str(props.get("todate") or "").replace("Z", "+00:00")
-                    try:
-                        todate_dt = datetime.fromisoformat(todate_raw)
-                        if todate_dt.tzinfo is None:
-                            todate_dt = todate_dt.replace(tzinfo=timezone.utc)
-                        if todate_dt < cutoff:
-                            continue
-                    except Exception:
-                        continue
+                except Exception:
+                    continue
 
-                    alert_lvl = str(props.get("alertlevel") or "Orange").upper()
-                    sev = "WARNING" if alert_lvl == "RED" else ("WATCH" if alert_lvl == "ORANGE" else "ADVISORY")
-                    ename = props.get("eventname") or f"TC-{props.get('eventid', 'IO')}"
-                    desc = props.get("htmldescription") or props.get("description") or f"Active GDACS Tropical Cyclone {ename} near {c_lat:.1f}°N, {c_lon:.1f}°E."
-                    out.append(HazardAdvisory(
-                        id=f"ADV-GDACS-TC-{props.get('eventid', ename)}",
-                        title=f"GDACS Active Cyclone Alert: {ename} ({alert_lvl})",
-                        advisory_type="CYCLONE",
-                        severity=sev,
-                        issuing_authority="GDACS / Global Disaster Alerting & RSMC",
-                        region="Northern Indian Ocean",
-                        valid_from=str(props.get("fromdate") or now.isoformat()),
-                        valid_to=str(props.get("todate") or (now + timedelta(hours=24)).isoformat()),
-                        description=desc,
-                        affected_zones=["Bay of Bengal", "Arabian Sea"],
-                        port_warning_signal=4 if alert_lvl == "RED" else 3
-                    ))
+                alert_lvl = str(props.get("alertlevel") or "Orange").upper()
+                sev = "WARNING" if alert_lvl == "RED" else ("WATCH" if alert_lvl == "ORANGE" else "ADVISORY")
+                ename = props.get("eventname") or f"TC-{props.get('eventid', 'IO')}"
+                desc = props.get("htmldescription") or props.get("description") or f"Active GDACS Tropical Cyclone {ename} near {c_lat:.1f}°N, {c_lon:.1f}°E."
+                out.append(HazardAdvisory(
+                    id=f"ADV-GDACS-TC-{props.get('eventid', ename)}",
+                    title=f"GDACS Active Cyclone Alert: {ename} ({alert_lvl})",
+                    advisory_type="CYCLONE",
+                    severity=sev,
+                    issuing_authority="GDACS / Global Disaster Alerting & RSMC",
+                    region="Northern Indian Ocean",
+                    valid_from=str(props.get("fromdate") or now.isoformat()),
+                    valid_to=str(props.get("todate") or (now + timedelta(hours=24)).isoformat()),
+                    description=desc,
+                    affected_zones=["Bay of Bengal", "Arabian Sea"],
+                    port_warning_signal=4 if alert_lvl == "RED" else 3,
+                    latitude=round(c_lat, 4),
+                    longitude=round(c_lon, 4),
+                    is_live_telemetry=True,
+                    is_routine_bulletin=False,
+                ))
         except Exception as e:
+            self._gdacs_cooldown_until = time.time() + 60.0
             logger.warning(f"GDACS cyclone feed check failed ({e}).")
         return out
 
@@ -215,6 +260,17 @@ class MarineAdvisoriesConnector(BaseDataConnector):
         region_name = region["region"]
         zones = region["affected_zones"]
         region_id = region_name[:3].upper().replace(" ", "")
+        wind_kts = round(wind_kmh * 0.539957, 1)
+        common_telemetry = {
+            "latitude": region["lat"],
+            "longitude": region["lon"],
+            "wave_height_m": round(wave_m, 2),
+            "swell_height_m": round(swell_m, 2),
+            "wind_speed_kmh": round(wind_kmh, 1),
+            "wind_speed_kts": wind_kts,
+            "pressure_hpa": round(pressure, 1),
+            "is_live_telemetry": bool(conditions.get("is_live")),
+        }
 
         # 1. Thunderstorm / Lightning Advisory (WMO code 95+ = thunderstorm, 80+ = rain showers)
         if weather_code >= 95:
@@ -223,13 +279,15 @@ class MarineAdvisoriesConnector(BaseDataConnector):
                 title="IMD Damini Convective Lightning & Thunderstorm Alert",
                 advisory_type="LIGHTNING",
                 severity="WARNING",
-                issuing_authority="IMD Severe Weather & Doppler Radar Division",
+                issuing_authority="Open-Meteo Live Weather · IMD Thresholds",
                 region=region_name,
                 valid_from=valid_from,
                 valid_to=valid_to,
                 description=f"Active thunderstorm detected over {region_name}. Wind gusts {gusts_kmh:.0f} km/h with frequent cloud-to-sea lightning. Artisanal fishing craft advised to suspend operations and avoid holding metal gear.",
                 affected_zones=zones,
-                port_warning_signal=max(port_signal, 2)
+                port_warning_signal=max(port_signal, 2),
+                is_routine_bulletin=False,
+                **common_telemetry,
             ))
 
         # 2. Cyclone / Deep Depression Advisory (pressure drop + very high wind)
@@ -240,13 +298,15 @@ class MarineAdvisoriesConnector(BaseDataConnector):
                 title="IMD Deep Depression & Potential Cyclone Watch",
                 advisory_type="CYCLONE",
                 severity=severity,
-                issuing_authority="IMD Cyclone Warning Division (RSMC)",
+                issuing_authority="Open-Meteo Live Weather · IMD Thresholds",
                 region=region_name,
                 valid_from=valid_from,
                 valid_to=valid_to,
                 description=f"Low pressure system ({pressure:.1f} hPa) with sustained winds {wind_kmh:.0f} km/h gusting to {gusts_kmh:.0f} km/h over {region_name}. Deep-sea fishing suspended.",
                 affected_zones=zones,
-                port_warning_signal=max(port_signal, 3)
+                port_warning_signal=max(port_signal, 3),
+                is_routine_bulletin=False,
+                **common_telemetry,
             ))
 
         # 3. High Wave Advisory (wave height >= 2.0m)
@@ -257,13 +317,15 @@ class MarineAdvisoriesConnector(BaseDataConnector):
                 title="INCOIS High Wave & Rough Sea Bulletin",
                 advisory_type="HIGH_WAVE",
                 severity=severity,
-                issuing_authority="INCOIS Ocean State Forecast (OSF)",
+                issuing_authority="Open-Meteo Marine · INCOIS Thresholds",
                 region=region_name,
                 valid_from=valid_from,
                 valid_to=valid_to,
                 description=f"High waves of {wave_m:.1f}m with swell {swell_m:.1f}m along {region_name}. Small fishing craft advised not to venture into deep sea.",
                 affected_zones=zones,
-                port_warning_signal=max(port_signal, 2)
+                port_warning_signal=max(port_signal, 2),
+                is_routine_bulletin=False,
+                **common_telemetry,
             ))
 
         # 4. Swell Surge Warning (swell >= 1.8m)
@@ -273,13 +335,15 @@ class MarineAdvisoriesConnector(BaseDataConnector):
                 title="INCOIS Swell Surge & High Tide Warning",
                 advisory_type="ROUGH_SEA",
                 severity="WATCH",
-                issuing_authority="INCOIS",
+                issuing_authority="Open-Meteo Marine · INCOIS Thresholds",
                 region=region_name,
                 valid_from=valid_from,
                 valid_to=valid_to,
                 description=f"Swell waves of {swell_m:.1f}m expected along {region_name} during high tide. Kallakkadal/swell surge may cause sea surges in low-lying coastal areas.",
                 affected_zones=zones,
-                port_warning_signal=max(port_signal, 1)
+                port_warning_signal=max(port_signal, 1),
+                is_routine_bulletin=False,
+                **common_telemetry,
             ))
 
         # 5. Squally Wind Advisory (wind >= 40 km/h)
@@ -289,36 +353,48 @@ class MarineAdvisoriesConnector(BaseDataConnector):
                 title="IMD Monsoonal Squally Wind Advisory",
                 advisory_type="SQUALL",
                 severity="ADVISORY" if wind_kmh < 50 else "WARNING",
-                issuing_authority="IMD Marine Weather Division",
+                issuing_authority="Open-Meteo Live Weather · IMD Thresholds",
                 region=region_name,
                 valid_from=valid_from,
                 valid_to=valid_to,
-                description=f"Squally weather with sustained wind {wind_kmh:.0f} km/h gusting to {gusts_kmh:.0f} km/h along {region_name}.",
+                description=f"Squally weather with sustained wind {wind_kmh:.0f} km/h ({wind_kts} kts) gusting to {gusts_kmh:.0f} km/h along {region_name}.",
                 affected_zones=zones,
-                port_warning_signal=max(port_signal, 1)
+                port_warning_signal=max(port_signal, 1),
+                is_routine_bulletin=False,
+                **common_telemetry,
             ))
 
-        # 6. General / Fallback Advisory for region
+        # 6. Routine Regional Sea-State Status (never falsely labeled CYCLONE/LIGHTNING when skies are clear)
         if not advisories:
-            primary_type = region.get("type_priority", ["HIGH_WAVE"])[0]
+            routine_type = "SQUALL" if wind_kmh >= 22.0 else "HIGH_WAVE"
             advisories.append(HazardAdvisory(
-                id=f"ADV-GEN-{primary_type}-{region_id}-RT",
-                title=f"IMD/INCOIS Marine Bulletin — {region_name}",
-                advisory_type=primary_type,
+                id=f"ADV-GEN-{routine_type}-{region_id}-RT",
+                title=f"Coastal Sea-State Status — {region_name}",
+                advisory_type=routine_type,
                 severity="ADVISORY",
-                issuing_authority="INCOIS & IMD Marine Weather Division",
+                issuing_authority="Open-Meteo Live Feed · IMD/INCOIS Rules",
                 region=region_name,
                 valid_from=valid_from,
                 valid_to=valid_to,
-                description=f"Operational bulletin for {region_name}. Sea state: waves {wave_m:.1f}m, wind {wind_kmh:.0f} km/h. Monitor local coastal advisories.",
+                description=(
+                    f"Normal operational watch for {region_name}. "
+                    f"Surface winds {wind_kts} kts ({wind_kmh:.0f} km/h), waves ~{wave_m:.1f}m (swell {swell_m:.1f}m), pressure {pressure:.0f} hPa."
+                ),
                 affected_zones=zones,
-                port_warning_signal=max(port_signal, 1)
+                port_warning_signal=port_signal,
+                is_routine_bulletin=True,
+                **common_telemetry,
             ))
 
         return advisories
 
     def fetch_data(self, region_name: Optional[str] = None, location_lat: Optional[float] = None, location_lon: Optional[float] = None, advisory_type: Optional[str] = None) -> List[HazardAdvisory]:
-        cache_key = self._get_cache_key(region=region_name or "all", atype=advisory_type or "all")
+        cache_key = self._get_cache_key(
+            region=region_name or "all",
+            lat=round(location_lat, 1) if location_lat is not None else "none",
+            lon=round(location_lon, 1) if location_lon is not None else "none",
+            atype=advisory_type or "all",
+        )
         cached = self.get_from_cache(cache_key)
         if cached:
             return cached

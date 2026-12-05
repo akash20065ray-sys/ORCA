@@ -1,12 +1,14 @@
 import time
 import math
+import concurrent.futures
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Dict, Any, List
 from fastapi import APIRouter, Query, HTTPException
 from backend.data_connectors.open_meteo import open_meteo_connector
 from backend.data_connectors.ocean_sst_chl import ocean_sst_chl_connector
+from backend.data_connectors.advisories import marine_advisories_connector
 from backend.data_connectors.in_situ import in_situ_connector
-from backend.utils.geo import resolve_location_name, COASTAL_PORT_REGISTRY
+from backend.utils.geo import resolve_location_name
 from backend.utils.logger import logger
 
 router = APIRouter(prefix="/api/weather", tags=["Ocean Weather Station"])
@@ -45,7 +47,7 @@ def _calculate_tide_model(lat: float, lon: float) -> Dict[str, Any]:
 
 @router.get("/forecast")
 @router.get("/current")
-async def get_weather_forecast(
+def get_weather_forecast(
     port: Optional[str] = Query("kochi", description="Port name or coastal city"),
     lat: Optional[float] = Query(None, description="Custom latitude"),
     lon: Optional[float] = Query(None, description="Custom longitude"),
@@ -94,13 +96,17 @@ async def get_weather_forecast(
         else:
             loc_name = f"Maritime Location ({target_lat:.3f}°N, {target_lon:.3f}°E)"
 
-    # 1. Fetch Marine & Weather from Open-Meteo
-    marine_res = open_meteo_connector.fetch_data(target_lat, target_lon, forecast_hours=min(72, max(12, hours_int)))
-    
-    # 2. Fetch SST from Ocean Connector
-    ocean_res = ocean_sst_chl_connector.fetch_data(target_lat, target_lon)
+    # 1. Fetch Open-Meteo Weather, SST/Currents (skip slow ERDDAP Chl-a), and Advisories concurrently
+    f_hours = min(72, max(12, hours_int))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        f_wx = pool.submit(open_meteo_connector.fetch_data, target_lat, target_lon, f_hours)
+        f_oc = pool.submit(ocean_sst_chl_connector.fetch_data, target_lat, target_lon, False)
+        f_adv = pool.submit(marine_advisories_connector.fetch_data, None, target_lat, target_lon)
+        marine_res = f_wx.result()
+        ocean_res = f_oc.result()
+        hazards = f_adv.result()
 
-    # 3. Tide Model (Use live Open-Meteo sea_level_height_msl when available, else M2 harmonic fallback)
+    # 2. Tide Model (Use live Open-Meteo sea_level_height_msl when available, else M2 harmonic fallback)
     sea_lvl = marine_res.get("sea_level_hourly", {})
     sl_times = sea_lvl.get("times") or []
     sl_heights = sea_lvl.get("heights_msl") or []
@@ -122,10 +128,6 @@ async def get_weather_forecast(
         }
     else:
         tide_data = _calculate_tide_model(target_lat, target_lon)
-
-    # 4. Regional Advisories & Port Signals (scoped to target coordinates)
-    from backend.data_connectors.advisories import marine_advisories_connector
-    hazards = marine_advisories_connector.fetch_data(location_lat=target_lat, location_lon=target_lon)
 
     current_dict = marine_res.get("current", {})
     timeline = marine_res.get("timeline", [])
