@@ -67,6 +67,10 @@ class GroundingVerifier:
         add("temp_c", curr.get("temperature_c"))
         add("pressure", curr.get("surface_pressure_hpa"))
 
+        tide = evidence.get("tide_info") or {}
+        add("length_m", tide.get("current_tide_height_m"))
+        add("length_m", tide.get("tidal_range_m"))
+
         ocean = evidence.get("ocean_telemetry") or {}
         add("temp_c", ocean.get("sst_celsius"))
         add("chl", ocean.get("chlorophyll_mg_m3"))

@@ -14,12 +14,15 @@ class RouteRequest(BaseModel):
     destination: Optional[str] = None
     destination_harbor: Optional[str] = None
     destination_port: Optional[str] = None
+    stops: Optional[List[str]] = None
+    waypoints: Optional[List[str]] = None
     vessel_speed_knots: Optional[float] = 12.0
     cruising_speed_knots: Optional[float] = None
     vessel_draft_meters: Optional[float] = None
 
+
 @router.get("/ports")
-async def list_available_coastal_ports(
+def list_available_coastal_ports(
     region: Optional[str] = Query(None, description="Filter by state or coastal region (e.g. Kerala, Maharashtra)")
 ) -> Dict[str, Any]:
     """
@@ -41,11 +44,12 @@ async def list_available_coastal_ports(
         "ports": ports
     }
 
+
 @router.post("/analyze", response_model=List[CandidateRoute])
 @router.post("/optimize", response_model=List[CandidateRoute])
-async def analyze_marine_route(req: RouteRequest):
+def analyze_marine_route(req: RouteRequest):
     """
-    Computes optimal and safe sea routes between origin and destination,
+    Computes optimal and safe sea routes across Departure -> optional intermediate Stops -> Destination,
     evaluating wave state, wind drift, speed, fuel consumption, and geofencing.
     """
     orig_query = req.origin or req.origin_harbor or req.origin_port
@@ -67,6 +71,21 @@ async def analyze_marine_route(req: RouteRequest):
     eff_speed = req.cruising_speed_knots or req.vessel_speed_knots or 12.0
     eff_draft = req.vessel_draft_meters or 3.2
 
+    raw_stops = [s.strip() for s in (req.stops or req.waypoints or []) if s and s.strip()]
+    if raw_stops:
+        points = [(float(orig_res["lat"]), float(orig_res["lon"]), str(orig_res["name"]))]
+        for st in raw_stops:
+            st_res = resolve_location_name(st)
+            if not st_res:
+                raise HTTPException(status_code=400, detail=f"Could not resolve intermediate stop '{st}'.")
+            points.append((float(st_res["lat"]), float(st_res["lon"]), str(st_res["name"])))
+        points.append((float(dest_res["lat"]), float(dest_res["lon"]), str(dest_res["name"])))
+        return route_engine.calculate_multi_stop_routes(
+            points=points,
+            vessel_speed_knots=eff_speed,
+            vessel_draft_meters=eff_draft,
+        )
+
     routes = route_engine.calculate_marine_routes(
         orig_lat=orig_res["lat"],
         orig_lon=orig_res["lon"],
@@ -79,12 +98,13 @@ async def analyze_marine_route(req: RouteRequest):
     )
     return routes
 
+
 @router.post("/waypoints")
-async def extract_route_waypoints(req: RouteRequest) -> Dict[str, Any]:
+def extract_route_waypoints(req: RouteRequest) -> Dict[str, Any]:
     """
     Extracts high-resolution navigational waypoints and steer instructions for onboard GPS navigation.
     """
-    routes = await analyze_marine_route(req)
+    routes = analyze_marine_route(req)
     recommended = next((r for r in routes if "RECOMMENDED" in r.recommendation_verdict), routes[0])
     return {
         "selected_route_id": recommended.route_id,
@@ -96,13 +116,15 @@ async def extract_route_waypoints(req: RouteRequest) -> Dict[str, Any]:
     }
 
 @router.post("/reverse", response_model=List[CandidateRoute])
-async def calculate_return_voyage(req: RouteRequest):
+def calculate_return_voyage(req: RouteRequest):
     """
-    Calculates reverse return voyage from destination back to origin.
+    Calculates reverse return voyage from destination back to origin (reversing any intermediate stops).
     """
-    return await analyze_marine_route(RouteRequest(
+    rev_stops = list(reversed(req.stops or req.waypoints or []))
+    return analyze_marine_route(RouteRequest(
         origin=req.destination or req.destination_harbor,
         destination=req.origin or req.origin_harbor,
+        stops=rev_stops or None,
         vessel_speed_knots=req.vessel_speed_knots,
         cruising_speed_knots=req.cruising_speed_knots,
         vessel_draft_meters=req.vessel_draft_meters,

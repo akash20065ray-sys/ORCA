@@ -3,7 +3,7 @@ import json
 from typing import List, Optional, Dict, Any
 from fastapi import APIRouter, Query, Body, HTTPException
 from pydantic import BaseModel
-from backend.services.pfz_engine import pfz_engine
+from backend.services.pfz_engine import pfz_engine, InlandLocationError
 from backend.database.models import PFZAdvisory
 from backend.utils.geo import COASTAL_PORT_REGISTRY, resolve_location_name
 
@@ -16,7 +16,7 @@ class ProductivityDeclineRequest(BaseModel):
 
 @router.get("/zones", response_model=List[PFZAdvisory])
 @router.get("/forecast", response_model=List[PFZAdvisory])
-async def get_pfz_advisories(
+def get_pfz_advisories(
     port_name: Optional[str] = Query("kochi", description="Reference port or coastal city name"),
     lat: Optional[float] = Query(None, description="Custom latitude"),
     lon: Optional[float] = Query(None, description="Custom longitude"),
@@ -48,17 +48,20 @@ async def get_pfz_advisories(
         target_lon = lon
         ref_name = f"Coast ({lat:.3f}°N, {lon:.3f}°E)"
 
-    return pfz_engine.generate_pfz_advisories(
-        center_lat=target_lat,
-        center_lon=target_lon,
-        reference_port_name=ref_name,
-        craft_filter=craft_type,
-        custom_max_range_nm=max_range_nm,
-        custom_fuel_rate_l_nm=fuel_rate,
-        custom_fuel_cost_per_l=fuel_cost,
-        custom_wave_tolerance_m=wave_tolerance,
-        custom_craft_label=craft_label
-    )
+    try:
+        return pfz_engine.generate_pfz_advisories(
+            center_lat=target_lat,
+            center_lon=target_lon,
+            reference_port_name=ref_name,
+            craft_filter=craft_type,
+            custom_max_range_nm=max_range_nm,
+            custom_fuel_rate_l_nm=fuel_rate,
+            custom_fuel_cost_per_l=fuel_cost,
+            custom_wave_tolerance_m=wave_tolerance,
+            custom_craft_label=craft_label
+        )
+    except InlandLocationError as exc:
+        raise HTTPException(status_code=400, detail=exc.payload)
 
 @router.get("/diagnose-decline")
 async def diagnose_productivity_decline_get(

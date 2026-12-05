@@ -14,11 +14,86 @@ from backend.utils.geo import (
     km_to_nautical_miles,
     calculate_initial_compass_bearing,
     bearing_to_cardinal,
-    COASTAL_PORT_REGISTRY
+    COASTAL_PORT_REGISTRY,
+    get_west_coast_lon,
+    get_east_coast_lon,
 )
 from backend.utils.logger import logger
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "data")
+
+_FISHING_HARBOUR_IDS = (
+    "jakhau", "okha", "porbandar", "mangrol", "veraval",
+    "versova", "mumbai", "alibaug", "harnai", "ratnagiri", "malvan",
+    "panaji", "cutbona", "karwar", "tadadi", "malpe", "mangalore",
+    "kannur", "beypore", "ponnani", "munambam", "kochi", "alappuzha", "neendakara", "vizhinjam",
+    "kanyakumari", "tuticorin", "rameshwaram", "nagapattinam", "karaikal", "cuddalore", "puducherry", "chennai",
+    "krishnapatnam", "machilipatnam", "kakinada", "visakhapatnam",
+    "gopalpur", "puri", "paradip", "dhamra", "petuaghat", "kakdwip",
+    "kavaratti", "agatti", "minicoy", "junglighat",
+)
+
+
+class InlandLocationError(ValueError):
+    """Raised when a PFZ scan is requested from a deep-inland land coordinate."""
+
+    def __init__(self, payload: Dict[str, Any]):
+        super().__init__(payload.get("message", "Selected coordinates are deep inland."))
+        self.payload = payload
+
+
+def _nearest_fishing_harbour(lat: float, lon: float) -> Dict[str, Any]:
+    """Finds the closest registered Indian Fishing Harbour for 1-click inland redirection."""
+    best: Optional[Dict[str, Any]] = None
+    best_dist = float("inf")
+    for hid in _FISHING_HARBOUR_IDS:
+        p = COASTAL_PORT_REGISTRY.get(hid)
+        if not p:
+            continue
+        d = haversine_distance_km(lat, lon, float(p["lat"]), float(p["lon"]))
+        if d < best_dist:
+            best_dist = d
+            best = {
+                "id": hid,
+                "name": p["name"],
+                "state": p["state"],
+                "lat": float(p["lat"]),
+                "lon": float(p["lon"]),
+                "distance_km": round(d, 1),
+            }
+    return best or {
+        "id": "kochi",
+        "name": "Thoppumpady Cochin Fisheries Harbour",
+        "state": "Kerala",
+        "lat": 9.9390,
+        "lon": 76.2560,
+        "distance_km": 0.0,
+    }
+
+
+def _inland_distance_to_coast_km(lat: float, lon: float) -> float:
+    """Estimates horizontal inland distance (km) from the nearest coastline segment."""
+    cos_lat = max(0.25, math.cos(math.radians(lat)))
+    if 8.12 <= lat < 20.72:
+        w = get_west_coast_lon(lat)
+        e = get_east_coast_lon(lat)
+        d_west = max(0.0, (lon - w) * 111.32 * cos_lat)
+        d_east = max(0.0, (e - lon) * 111.32 * cos_lat)
+        d_south = max(0.0, (lat - 8.08) * 111.32)
+        return min(d_west, d_east, d_south)
+    if 20.72 <= lat <= 22.85 and 68.50 <= lon <= 72.10:
+        d_west = max(0.0, (lon - 69.50) * 111.32 * cos_lat)
+        d_south = max(0.0, (lat - 20.72) * 111.32)
+        d_north = max(0.0, (22.70 - lat) * 111.32)
+        d_east = max(0.0, (72.15 - lon) * 111.32 * cos_lat)
+        return min(d_west, d_south, d_north, d_east)
+    if 20.72 <= lat <= 22.85 and 72.90 <= lon <= (get_east_coast_lon(lat) - 0.04):
+        d_khambhat = max(0.0, (lon - 72.82) * 111.32 * cos_lat)
+        d_east = max(0.0, (get_east_coast_lon(lat) - lon) * 111.32 * cos_lat)
+        return min(d_khambhat, d_east)
+    if 5.90 <= lat <= 9.85 and 79.65 <= lon <= 81.90:
+        return min(abs(lon - 79.84), abs(81.50 - lon)) * 111.32 * cos_lat
+    return 999.0
 
 class PotentialFishingZoneEngine:
     """
@@ -81,6 +156,25 @@ class PotentialFishingZoneEngine:
         Filters strictly by craft operational range (artisanal <= 15 NM vs commercial > 15 NM, or custom fleet profile),
         verifies live satellite thermal gradients, and assigns live weather safety clearance.
         """
+        # Reject deep inland clicks (e.g. Pune, Bengaluru, Nagpur, Delhi) cleanly instead of synthesizing land zones
+        is_on_land = _is_point_on_indian_mainland(center_lat, center_lon) or _is_point_on_sri_lanka(center_lat, center_lon)
+        nearest_harbour = _nearest_fishing_harbour(center_lat, center_lon)
+        if is_on_land:
+            coast_km = _inland_distance_to_coast_km(center_lat, center_lon)
+            effective_inland_km = min(coast_km, float(nearest_harbour["distance_km"]))
+            if effective_inland_km > 22.0:
+                raise InlandLocationError({
+                    "error": "inland_location",
+                    "message": (
+                        f"Selected coordinates ({center_lat:.3f}°N, {center_lon:.3f}°E) are inland (~{round(effective_inland_km)} km from the coast). "
+                        f"Potential Fishing Zones can only be computed at sea near coastal waters."
+                    ),
+                    "clicked_lat": round(center_lat, 4),
+                    "clicked_lon": round(center_lon, 4),
+                    "inland_distance_km": round(effective_inland_km, 1),
+                    "nearest_harbour": nearest_harbour,
+                })
+
         candidates: List[Dict[str, Any]] = []
         is_west_coast = center_lon < 78.5
         craft_mode = (craft_filter or "all").lower().strip()
@@ -92,6 +186,8 @@ class PotentialFishingZoneEngine:
             z_lat = z.get("latitude")
             z_lon = z.get("longitude")
             if z_lat is None or z_lon is None:
+                continue
+            if _is_point_on_indian_mainland(float(z_lat), float(z_lon)) or _is_point_on_sri_lanka(float(z_lat), float(z_lon)):
                 continue
 
             dist_km = haversine_distance_km(center_lat, center_lon, z_lat, z_lon)
@@ -204,10 +300,8 @@ class PotentialFishingZoneEngine:
                         plat, plon = cand_lat, cand_lon
                         break
                 if plat is None or plon is None:
-                    b_rad = math.radians((195.0 + t_idx * 12.0 + b_idx * 6.0) % 360.0)
-                    capped_km = min(dist_km, (5.0 + t_idx * 3.0) * 1.852)
-                    plat = round(center_lat + (capped_km * math.cos(b_rad)) / 111.32, 4)
-                    plon = round(center_lon + (capped_km * math.sin(b_rad)) / (111.32 * cos_lat), 4)
+                    # Strictly never synthesize or place a PFZ coordinate on land
+                    continue
 
                 key = (round(plat, 3), round(plon, 3))
                 if key in seen_coords:
@@ -220,7 +314,7 @@ class PotentialFishingZoneEngine:
                 cardinal = bearing_to_cardinal(actual_bearing)
                 sp_list, tier_label = _tier_species_and_label(actual_dist_nm)
 
-                craft_suit = "Artisanal Motorized (OBM, <15 NM)" if actual_dist_nm <= 15.5 else "Deep-Sea Commercial Trawler & Longliner (15–120 NM)"
+                craft_suit = "Artisanal Motorized (OBM, <15 NM)" if actual_dist_nm <= 15.5 else "Deep-Sea Fishing Trawler & Longliner (15–120 NM)"
                 if custom_craft_label:
                     craft_suit = custom_craft_label
 
@@ -252,8 +346,20 @@ class PotentialFishingZoneEngine:
         live_wave_period: float = 6.5
         launch_wx_live = False
 
+        scan_coords = [(c["latitude"], c["longitude"]) for c in lattice_candidates]
+        launch_weather: Dict[str, Any] = {}
+        scanned_metrics: List[Dict[str, Any]] = []
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            f_wx = pool.submit(open_meteo_connector.fetch_data, center_lat, center_lon, 24)
+            f_scan = pool.submit(ocean_sst_chl_connector.scan_offshore_candidates, scan_coords)
+            try:
+                launch_weather = f_wx.result()
+            except Exception as e:
+                logger.warning(f"Launch marine weather fetch failed: {e}")
+            scanned_metrics = f_scan.result()
+
         try:
-            launch_weather = open_meteo_connector.fetch_data(center_lat, center_lon, forecast_hours=24)
             curr_w = launch_weather.get("current", {})
             if curr_w.get("wave_height_m") is not None or curr_w.get("wave_height") is not None:
                 live_wave_height = float(curr_w.get("wave_height_m") if curr_w.get("wave_height_m") is not None else curr_w.get("wave_height"))
@@ -268,10 +374,7 @@ class PotentialFishingZoneEngine:
                 live_wave_period = float(curr_w.get("wave_period_s") if curr_w.get("wave_period_s") is not None else curr_w.get("wave_period"))
             launch_wx_live = bool(launch_weather.get("is_live", False))
         except Exception as e:
-            logger.warning(f"Launch marine weather fetch failed: {e}")
-
-        scan_coords = [(c["latitude"], c["longitude"]) for c in lattice_candidates]
-        scanned_metrics = ocean_sst_chl_connector.scan_offshore_candidates(scan_coords)
+            logger.warning(f"Launch marine weather parse failed: {e}")
 
         # 4. Score Every Lattice Point Using Real Oceanographic HSI (Thermal Front × Chl-a Optimum × SST Band × Safety)
         max_wave_limit = custom_wave_tolerance_m if custom_wave_tolerance_m else (1.8 if is_artisanal else 3.2)
@@ -421,32 +524,41 @@ class PotentialFishingZoneEngine:
             front_factor = 1.0 + min(0.40, gradient * 3.5)
             conf_factor = 0.85 + (confidence * 0.15)
 
+            # Determine vessel economic class from boat specs (range / craft filter / burn rate) rather than a raw distance cliff
+            eff_range = float(custom_max_range_nm) if custom_max_range_nm else (15.5 if is_artisanal else (72.0 if is_deep_sea else 30.0))
             if custom_fuel_rate_l_nm:
-                burn_rate = custom_fuel_rate_l_nm
-                fuel_price = custom_fuel_cost_per_l or 95.0
+                burn_rate = float(custom_fuel_rate_l_nm)
+                fuel_price = float(custom_fuel_cost_per_l or 95.0)
                 min_fuel = 1.0
-                base_catch_kg = 55 if dist_nm <= 15 else 380
-                avg_price_per_kg = 125.0 if dist_nm <= 15 else 190.0
-                overhead = 900 if dist_nm <= 15 else 3500
-                craft_label = custom_craft_label or (
-                    "Custom Artisanal Profile (<15 NM)" if dist_nm <= 15 else "Custom Mechanized Profile (>15 NM)"
-                )
-            elif dist_nm <= 15:
+                if eff_range <= 10.0 or craft_mode == "canoe":
+                    base_catch_kg, avg_price_per_kg, overhead = 44, 125.0, 450
+                    default_lbl = "Traditional Coastal Canoe (<10 NM)"
+                elif eff_range <= 22.0 or is_artisanal:
+                    base_catch_kg, avg_price_per_kg, overhead = 88, 135.0, 900
+                    default_lbl = "Artisanal Motorized Skiff (OBM, <20 NM)"
+                elif eff_range <= 55.0 or burn_rate <= 2.9:
+                    base_catch_kg, avg_price_per_kg, overhead = 420, 195.0, 3800
+                    default_lbl = "Mechanized Gillnetter / Longliner (15–50 NM)"
+                else:
+                    base_catch_kg, avg_price_per_kg, overhead = 1250, 215.0, 9500
+                    default_lbl = "Deep-Sea Fishing Trawler (30–120 NM)"
+                craft_label = custom_craft_label or default_lbl
+            elif is_artisanal or (not is_deep_sea and dist_nm <= 15):
                 burn_rate = 0.75
                 fuel_price = 95.0
                 min_fuel = 1.5
-                base_catch_kg = 60
-                avg_price_per_kg = 120.0
+                base_catch_kg = 86
+                avg_price_per_kg = 130.0
                 overhead = 800
                 craft_label = custom_craft_label or "Artisanal Motorized (OBM, <15 NM)"
             else:
                 burn_rate = 3.2
                 fuel_price = 92.0
                 min_fuel = 10.0
-                base_catch_kg = 420 if dist_nm <= 40 else 820
-                avg_price_per_kg = 195.0
-                overhead = 3400 if dist_nm <= 40 else 7200
-                craft_label = custom_craft_label or "Deep-Sea Commercial Trawler & Longliner (15–120 NM)"
+                base_catch_kg = 480 if dist_nm <= 40 else 1150
+                avg_price_per_kg = 205.0
+                overhead = 3800 if dist_nm <= 40 else 8800
+                craft_label = custom_craft_label or "Deep-Sea Fishing Trawler & Longliner (15–120 NM)"
 
             fuel_liters = round(max(min_fuel, raw_total_voyage * burn_rate * sea_drag_mult), 1)
             fuel_cost = round(fuel_liters * fuel_price)

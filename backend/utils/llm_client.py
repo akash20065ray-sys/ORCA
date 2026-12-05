@@ -94,8 +94,9 @@ class LLMClient:
         if self.gemini_key:
             logger.info(f"Configured Google Gemini (Planner: {self.gemini_model}, Synthesis: {self.gemini_synthesis_model})")
 
-        self.timeout = getattr(settings, "LLM_TIMEOUT_SECONDS", 12.0)
+        self.timeout = getattr(settings, "LLM_TIMEOUT_SECONDS", 10.0)
         self._gemini_cooldown_until = 0.0
+        self._gemini_model_cooldowns: Dict[str, float] = {}
         self._sarvam_cooldown_until = 0.0
         self._claude_cooldown_until = 0.0
         self._openai_cooldown_until = 0.0
@@ -246,7 +247,9 @@ class LLMClient:
                 system=sys_content,
                 messages=[{"role": "user", "content": prompt}]
             )
-            return response.content[0].text.strip()
+            first_block = response.content[0] if response.content else None
+            block_text = getattr(first_block, "text", None)
+            return block_text.strip() if isinstance(block_text, str) else None
         except Exception as e:
             err_str = str(e).lower()
             if "credit" in err_str or "balance" in err_str or "invalid_request_error" in err_str:
@@ -327,17 +330,22 @@ class LLMClient:
 
         import httpx
 
-        # Candidate model cascade so transient 503s never stall responses
+        # Candidate model cascade with per-model cooldowns so 503/429 models are skipped instantly
         raw_candidates = [
             preferred_model or (self.gemini_model if as_json else self.gemini_synthesis_model),
+            self.gemini_synthesis_model,
             self.gemini_model,
-            "gemini-3.1-flash-lite-preview",
             "gemini-flash-lite-latest",
+            "gemini-3.1-flash-lite",
         ]
+        now_ts = time.time()
         candidate_models: List[str] = []
         for m in raw_candidates:
-            if m and m not in candidate_models:
+            if m and m not in candidate_models and now_ts >= self._gemini_model_cooldowns.get(m, 0.0):
                 candidate_models.append(m)
+        if not candidate_models:
+            # All cached models are cooling down; try primary one last time
+            candidate_models = [preferred_model or self.gemini_synthesis_model or self.gemini_model]
 
         contents: List[Dict[str, Any]] = []
         if chat_history:
@@ -369,36 +377,47 @@ class LLMClient:
             gen_cfg["responseMimeType"] = "application/json"
         payload["generationConfig"] = gen_cfg
 
-        timeout_s = max(float(self.timeout), 10.0)
+        from backend.data_connectors.base import get_shared_http_client
+        shared_client = get_shared_http_client()
+        timeout_s = min(float(self.timeout), 9.0)
         for idx, model_name in enumerate(candidate_models):
             try:
+                model_gen_cfg = dict(gen_cfg)
+                if "3." in model_name or "2.5" in model_name:
+                    model_gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+                model_payload = {**payload, "generationConfig": model_gen_cfg}
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={self.gemini_key}"
-                req_timeout = timeout_s if idx == 0 else min(timeout_s, 8.0)
-                with httpx.Client(timeout=httpx.Timeout(req_timeout, connect=3.0, read=req_timeout, write=3.0)) as client:
-                    res = client.post(url, json=payload)
-                    if res.status_code == 200:
-                        data = res.json()
-                        candidates = data.get("candidates", [])
-                        if candidates:
-                            content_parts = candidates[0].get("content", {}).get("parts", [])
-                            # Prefer non-thought text part if present
-                            texts = [p.get("text", "") for p in content_parts if p.get("text") and not p.get("thought")]
-                            if not texts:
-                                texts = [p.get("text", "") for p in content_parts if p.get("text")]
-                            joined = "\n".join(texts).strip()
-                            if joined:
-                                return joined
-                    elif res.status_code in [429, 503, 404]:
-                        logger.warning(f"Gemini model '{model_name}' unavailable ({res.status_code}); trying next Gemini model.")
-                        continue
-                    elif res.status_code in [401, 403]:
-                        self._gemini_cooldown_until = time.time() + 60.0
-                        logger.warning(f"Gemini auth error ({res.status_code}): {res.text[:120]}")
-                        break
-                    else:
-                        logger.warning(f"Gemini model '{model_name}' returned {res.status_code}: {res.text[:120]}")
+                req_timeout = timeout_s if idx == 0 else min(timeout_s, 7.0)
+                res = shared_client.post(
+                    url,
+                    json=model_payload,
+                    timeout=httpx.Timeout(req_timeout, connect=2.5, read=req_timeout, write=3.0),
+                )
+                if res.status_code == 200:
+                    data = res.json()
+                    candidates = data.get("candidates", [])
+                    if candidates:
+                        content_parts = candidates[0].get("content", {}).get("parts", [])
+                        texts = [p.get("text", "") for p in content_parts if p.get("text") and not p.get("thought")]
+                        if not texts:
+                            texts = [p.get("text", "") for p in content_parts if p.get("text")]
+                        joined = "\n".join(texts).strip()
+                        if joined:
+                            self._gemini_model_cooldowns.pop(model_name, None)
+                            return joined
+                elif res.status_code in [429, 503, 404]:
+                    self._gemini_model_cooldowns[model_name] = time.time() + 120.0
+                    logger.warning(f"Gemini model '{model_name}' unavailable ({res.status_code}); cooling down 120s & trying next.")
+                    continue
+                elif res.status_code in [401, 403]:
+                    self._gemini_cooldown_until = time.time() + 60.0
+                    logger.warning(f"Gemini auth error ({res.status_code}): {res.text[:120]}")
+                    break
+                else:
+                    logger.warning(f"Gemini model '{model_name}' returned {res.status_code}: {res.text[:120]}")
             except Exception as e:
-                logger.warning(f"Gemini model '{model_name}' request error ({e}); trying fallback.")
+                self._gemini_model_cooldowns[model_name] = time.time() + 60.0
+                logger.warning(f"Gemini model '{model_name}' request error ({e}); cooling down & trying fallback.")
                 continue
 
         # Short 15s cooldown only if all Gemini models failed
@@ -527,31 +546,31 @@ class LLMClient:
                 preferred_model=self.gemini_synthesis_model,
                 temperature=temperature,
             )
-            if res and len(res) > 20:
+            if res and res.strip():
                 return res.strip()
 
         # 2. Sarvam AI Fallback
         if self.sarvam_key and time.time() >= self._sarvam_cooldown_until:
             res = self._call_sarvam(user_prompt, system_prompt=system_prompt, as_json=False)
-            if res and len(res) > 20:
+            if res and res.strip():
                 return res.strip()
 
         # 3. Try Groq (Llama 3.3)
         if self.groq_key:
             res = self._call_openai_compatible("https://api.groq.com/openai/v1/chat/completions", self.groq_key, self.groq_model, user_prompt, system_prompt=system_prompt, as_json=False)
-            if res and len(res) > 20:
+            if res and res.strip():
                 return res.strip()
 
         # 4. Try OpenAI (GPT-4o / GPT-4o-mini)
         if self.openai_key and time.time() >= self._openai_cooldown_until:
             res = self._call_openai_compatible("https://api.openai.com/v1/chat/completions", self.openai_key, self.openai_model, user_prompt, system_prompt=system_prompt, as_json=False)
-            if res and len(res) > 20:
+            if res and res.strip():
                 return res.strip()
 
         # 5. Try Claude (Anthropic)
         if self.claude_client and time.time() >= self._claude_cooldown_until:
             res = self._call_claude(user_prompt, system_prompt=system_prompt, as_json=False)
-            if res and len(res) > 20:
+            if res and res.strip():
                 return res.strip()
 
         return ""
@@ -696,12 +715,13 @@ class LLMClient:
                 "reasoning_summary": "Comprehensive inquiry regarding ORCA system architecture and 8 collaborative agents."
             }
 
-        # 1. Greetings & System Introduction
-        greeting_words = {"hi", "hello", "hey", "namaste", "vanakkam", "namaskaram", "khemcho", "nomoshkar", "pranam", "greetings"}
-        greeting_phrases = ["who are you", "what are you", "what can you do", "help me", "introduce yourself", "who made you"]
+        # 1. Greetings & Conversational Acknowledgements
+        greeting_words = {"hi", "hello", "hey", "namaste", "vanakkam", "namaskaram", "khemcho", "nomoshkar", "pranam", "greetings", "thanks", "thank"}
+        greeting_phrases = ["who are you", "what are you", "what can you do", "help me", "introduce yourself", "who made you", "thank you", "got it", "sounds good"]
         if words.intersection(greeting_words) or any(p in prompt_lower for p in greeting_phrases):
             return {
                 "intent": "greeting",
+                "needs_live_data": False,
                 "selected_agents": ["planning_agent", "response_synthesis_agent"],
                 "target_location": "Indian Coastal Waters",
                 "coordinates": {"latitude": settings.DEFAULT_LAT, "longitude": settings.DEFAULT_LON},
@@ -710,16 +730,23 @@ class LLMClient:
                 "route_endpoints": None,
                 "requires_pfz": False,
                 "requires_risk_assessment": False,
-                "reasoning_summary": "User greeting or system capability query. Routing directly to synthesized captain introduction."
+                "reasoning_summary": "User greeting or conversational acknowledgement. Answered directly by LLM."
             }
 
-        # 2. Out of Domain Guardrail
+        # 2. Out of Domain Guardrail (including non-marine general education queries like "what is photosynthesis?", "electric current", "capital of India")
         out_of_domain_words = {
             "cricket", "ipl", "kohli", "dhoni", "rohit", "sachin", "bollywood", "recipe", "recipes",
             "cook", "bake", "cake", "biryani", "football", "movie", "song", "lyrics",
-            "फुटबॉल", "अभिनेता", "अभिनेत्री", "सिनेमा", "कविता"
+            "capital", "president", "prime", "photosynthesis", "python", "java", "javascript",
+            "math", "algebra", "gravity", "internet", "computer", "laptop", "phone",
+            "फुटबॉल", "अभिनेता", "अभिनेत्री", "सिनेमा", "कविता", "राजधानी", "राष्ट्रपति"
         }
-        if words.intersection(out_of_domain_words):
+        non_marine_phrases = [
+            "electric current", "alternating current", "direct current", "ac current", "dc current",
+            "drinking water", "boiling water", "room temperature", "body temperature", "goldfish",
+            "who won", "who is the", "capital of"
+        ]
+        if words.intersection(out_of_domain_words) or any(p in prompt_lower for p in non_marine_phrases):
             return {
                 "intent": "out_of_domain",
                 "selected_agents": ["planning_agent", "response_synthesis_agent"],
@@ -730,7 +757,7 @@ class LLMClient:
                 "route_endpoints": None,
                 "requires_pfz": False,
                 "requires_risk_assessment": False,
-                "reasoning_summary": "Query belongs to an irrelevant domain outside marine science, maritime operations, and ocean meteorology."
+                "reasoning_summary": "General knowledge or non-marine domain inquiry answered directly without unnecessary ocean telemetry."
             }
 
         # Pre-scan for coastal ports mentioned in the query
@@ -825,12 +852,17 @@ class LLMClient:
         is_direct_faq = any(f in prompt_lower for f in marine_direct_faq)
 
         has_coords = bool(re.search(r'\d{1,2}\.\d+', prompt_lower) or any(c in prompt_lower for c in ["°n", "°e", "°s", "°w", "latitude", "longitude", "coord"]))
+        has_live_time_or_loc = bool(detected_ports) or has_coords or any(w in prompt_lower for w in ["today", "tomorrow", "right now", "currently", "live", "here", "this location", "my location", "कल", "आज", "उद्या", "நாளை", "ഇന്ന്", "നാളെ"])
+        is_advisory_checklist = any(p in prompt_lower for p in [
+            "life jacket", "lifejacket", "safety gear", "safety equipment", "checklist", "species of",
+            "types of", "difference between", "should a ", "should i carry", "best net", "fishing gear", "first aid"
+        ]) and not has_live_time_or_loc
         is_operational_action = has_two_ports or has_coords or (len(detected_ports) >= 1 and any(w in prompt_lower for w in ["condition", "conditions", "weather", "wave", "waves", "wind", "sst", "temperature", "forecast", "safe", "safety", "fish", "route"])) or any(act in prompt_lower for act in [
             "depart today", "depart tomorrow", "can we depart", "can i sail", "safe to sail today", "safe to venture",
             "leave port", "route from", "voyage between", "conditions at", "weather at", "waves at", "wave conditions", "live telemetry"
         ])
 
-        if (is_standalone_marine or is_direct_faq or (has_concept_trigger and has_marine_topic)) and not is_operational_action:
+        if (is_standalone_marine or is_direct_faq or is_advisory_checklist or (has_concept_trigger and has_marine_topic)) and not is_operational_action:
             loc = resolve_location_name(user_prompt)
             return {
                 "intent": "marine_knowledge",
@@ -1092,6 +1124,7 @@ class LLMClient:
                 loc = resolve_location_name(user_prompt)
                 return {
                     "intent": "marine_knowledge",
+                    "needs_live_data": False,
                     "selected_agents": ["planning_agent", "response_synthesis_agent"],
                     "target_location": loc["name"] if loc else "Indian Maritime Waters",
                     "coordinates": {
@@ -1103,26 +1136,27 @@ class LLMClient:
                     "route_endpoints": None,
                     "requires_pfz": False,
                     "requires_risk_assessment": False,
-                    "reasoning_summary": "Marine science / regulatory FAQ query. Routing directly to domain knowledge synthesizer."
+                    "reasoning_summary": "Marine science / regulatory FAQ query. Answered directly without live ocean fetch."
                 }
 
-        # Check for general knowledge / out of domain query with no ports or ocean markers
+        # Check for general knowledge / non-operational queries that do not ask for live weather/PFZ/route telemetry
         if intent == "general_marine_query" and not detected_ports and not has_coords:
             marine_kw = [
-                "sea", "ocean", "marine", "water", "coast", "coastal", "wave", "wind", "swell", "tide", "fish", "fishing",
-                "tuna", "boat", "vessel", "ship", "port", "harbor", "harbour", "cyclone", "storm", "tsunami", "coral",
-                "sst", "chlorophyll", "pfz", "current", "currents", "sail", "sailing", "anchor", "knot", "nautical", "buoy",
-                "समुद्र", "सागर", "महासागर", "लाटा", "वारा", "मासे", "मासेमारी", "बंदर", "बोट", "जहाज", "चक्रीवादळ", "भरती", "ओहोटी",
-                "लहर", "हवा", "नाव", "मछली", "तूफान", "ज्वार", "भाटा", "चक्रवात", "तट",
-                "கடல்", "அலை", "காற்று", "மீன்", "துறைமுகம்", "படகு", "புயல்",
-                "കടൽ", "തിരമാല", "കാറ്റ്", "മത്സ്യം", "തുറമുഖം", "ബോട്ട്",
-                "సముద్రం", "అలలు", "గాలి", "చేప", "ఓడరేవు", "పడవ",
-                "সমুদ্র", "ঢেউ", "বাতাস", "মাছ", "বন্দর", "নৌকা",
-                "દરિયો", "મોજા", "પવન", "માછલી", "બંદર", "હોડી"
+                "sea", "ocean", "marine", "seawater", "coast", "coastal", "wave", "swell", "tide", "fishing",
+                "tuna", "mackerel", "sardine", "vessel", "ship", "port", "harbor", "harbour", "cyclone", "tsunami", "coral",
+                "sst", "chlorophyll", "pfz", "ocean current", "sea current", "sail", "sailing", "anchor", "knot", "nautical", "buoy",
+                "समुद्र", "सागर", "महासागर", "लाटा", "मासे", "मासेमारी", "बंदर", "बोट", "जहाज", "चक्रीवादळ", "भरती", "ओहोटी",
+                "लहर", "नाव", "मछली", "तूफान", "ज्वार", "भाटा", "चक्रवात", "तट",
+                "கடல்", "அலை", "மீன்", "துறைமுகம்", "படகு", "புயல்",
+                "കടൽ", "തിരമാല", "മത്സ്യം", "തുറമുഖം", "ബോട്ട്",
+                "సముద్రం", "అలలు", "చేప", "ఓడరేవు", "పడవ",
+                "সমুদ্র", "ঢেউ", "মাছ", "বন্দর", "নৌকা",
+                "દરિયો", "મોજા", "માછલી", "બંદર", "હોડી"
             ]
             if not any(k in prompt_lower for k in marine_kw):
                 return {
                     "intent": "out_of_domain",
+                    "needs_live_data": False,
                     "selected_agents": ["planning_agent", "response_synthesis_agent"],
                     "target_location": "ORCA Universal Knowledge Hub",
                     "coordinates": {"latitude": settings.DEFAULT_LAT, "longitude": settings.DEFAULT_LON},
@@ -1131,7 +1165,7 @@ class LLMClient:
                     "route_endpoints": None,
                     "requires_pfz": False,
                     "requires_risk_assessment": False,
-                    "reasoning_summary": "General inquiry answered by ORCA universal intelligence."
+                    "reasoning_summary": "General inquiry answered directly without unnecessary ocean telemetry."
                 }
 
         # Location extraction

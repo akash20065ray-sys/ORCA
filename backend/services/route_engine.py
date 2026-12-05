@@ -14,7 +14,7 @@ from backend.database.spatial_index import spatial_index
 from backend.utils.logger import logger
 
 # Standard Indian Subcontinent Nautical Fairways (Offshore deep-water corridors)
-WEST_COAST_FAIRWAYS = [
+WEST_COAST_FAIRWAYS: List[Dict[str, Any]] = [
     {"name": "Kandla / Gulf of Kutch Approach", "lat": 22.88, "lon": 69.65},
     {"name": "Okha / Dwarka Outer Rounding", "lat": 22.62, "lon": 68.75},
     {"name": "Porbandar Deep Fairway", "lat": 21.50, "lon": 69.15},
@@ -55,7 +55,7 @@ CAPE_TO_SRI_LANKA_SOUTH = [
     ("Hambantota Offshore TSS", 5.90, 81.45),
 ]
 
-EAST_COAST_FAIRWAYS = [
+EAST_COAST_FAIRWAYS: List[Dict[str, Any]] = [
     {"name": "Point Calimere Seaway", "lat": 10.30, "lon": 80.35},
     {"name": "Nagapattinam Fairway", "lat": 10.75, "lon": 80.15},
     {"name": "Puducherry Offshore", "lat": 11.90, "lon": 80.10},
@@ -96,7 +96,7 @@ def _is_point_on_sri_lanka(lat: float, lon: float) -> bool:
 
 
 def _is_point_on_indian_mainland(lat: float, lon: float) -> bool:
-    """Checks whether an offshore point encroaches onto Peninsular India or Saurashtra."""
+    """Checks whether a point encroaches onto Peninsular, Saurashtra, Central, or Northern Indian landmass."""
     if 20.72 <= lat <= 22.85 and 68.50 <= lon <= 72.10:
         # Real Saurashtra coastline polyline: Veraval (20.90, 70.37) -> Porbandar (21.64, 69.60) -> Dwarka (22.24, 68.97) -> Okha (22.47, 69.07)
         if lat <= 20.90:
@@ -108,6 +108,15 @@ def _is_point_on_indian_mainland(lat: float, lon: float) -> bool:
         else:
             saurashtra_w = 68.97 + ((lat - 22.24) / 0.61) * (69.55 - 68.97)
         return saurashtra_w <= lon <= 72.10
+    if 20.72 <= lat <= 22.85:
+        east_limit = min(get_east_coast_lon(lat) - 0.04, 87.35) if lat >= 21.55 else (get_east_coast_lon(lat) - 0.04)
+        if 72.90 <= lon <= east_limit:
+            # Central & Eastern Indian mainland east of Gulf of Khambhat (preserves Hooghly/Haldia estuary channel)
+            return True
+    if 22.85 < lat <= 23.35 and 70.65 <= lon <= 87.80:
+        return True
+    if 23.35 < lat <= 37.50 and 68.50 <= lon <= 97.50:
+        return True
     if 8.12 <= lat < 20.72:
         w = get_west_coast_lon(lat)
         e = get_east_coast_lon(lat)
@@ -416,7 +425,7 @@ class MarineRouteEngine:
     ) -> List[CandidateRoute]:
         direct_km = haversine_distance_km(orig_lat, orig_lon, dest_lat, dest_lon)
         if direct_km < 1.0:
-            harbor_env = cls._fetch_live_track_environment([(orig_lat, orig_lon)])[0]
+            harbor_env = cls._fetch_live_track_environment([(origin_name, orig_lat, orig_lon)])[0]
             h_wave = round(float(harbor_env.get("wave_height_m", 0.5)), 2)
             h_wind = round(float(harbor_env.get("wind_speed_kts", 8.0)), 1)
             h_wdir = round(float(harbor_env.get("wind_dir_deg", 250.0)), 0)
@@ -550,6 +559,159 @@ class MarineRouteEngine:
         )
 
         return [route_alpha, route_bravo]
+
+    @classmethod
+    def calculate_multi_stop_routes(
+        cls,
+        points: List[Tuple[float, float, str]],
+        vessel_speed_knots: float = 12.0,
+        vessel_draft_meters: float = 3.2,
+    ) -> List[CandidateRoute]:
+        """
+        Computes chained sea routes across Departure -> Stop 1 -> ... -> Destination,
+        combining legs cleanly for both Route Alpha and Route Bravo.
+        """
+        if len(points) < 2:
+            raise ValueError("At least 2 points (origin and destination) are required.")
+        if len(points) == 2:
+            o_lat, o_lon, o_name = points[0]
+            d_lat, d_lon, d_name = points[1]
+            return cls.calculate_marine_routes(
+                o_lat, o_lon, d_lat, d_lon, o_name, d_name, vessel_speed_knots, vessel_draft_meters
+            )
+
+        import concurrent.futures
+        legs = [(points[i], points[i + 1]) for i in range(len(points) - 1)]
+
+        def _run_leg(leg_pair: Tuple[Tuple[float, float, str], Tuple[float, float, str]]) -> List[CandidateRoute]:
+            (lat1, lon1, name1), (lat2, lon2, name2) = leg_pair
+            return cls.calculate_marine_routes(
+                lat1, lon1, lat2, lon2, name1, name2, vessel_speed_knots, vessel_draft_meters
+            )
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(legs))) as pool:
+            leg_results = list(pool.map(_run_leg, legs))
+
+        risk_rank = {RiskLevel.LOW: 0, RiskLevel.MODERATE: 1, RiskLevel.HIGH: 2, RiskLevel.CRITICAL: 3}
+        num_stops = len(points) - 2
+        voyage_chain = " → ".join(p[2].split("(")[0].strip() for p in points)
+
+        def _combine_strategy(strat_idx: int, route_id: str, prefix: str) -> CandidateRoute:
+            combined_wps: List[RouteWaypoint] = []
+            cum_nm = 0.0
+            cum_hrs = 0.0
+            total_fuel = 0.0
+            min_safety = 100
+            worst_risk = RiskLevel.LOW
+            hazards_seen: List[str] = []
+            dep_sst: Optional[float] = None
+            dep_wdir: Optional[float] = None
+            any_live = False
+
+            for leg_i, routes_pair in enumerate(leg_results):
+                r = routes_pair[min(strat_idx, len(routes_pair) - 1)]
+                if leg_i == 0:
+                    dep_sst = r.departure_sst_c
+                    dep_wdir = r.departure_wind_dir_deg
+                if r.is_live_weather:
+                    any_live = True
+                if r.safety_score < min_safety:
+                    min_safety = r.safety_score
+                if risk_rank.get(r.risk_level, 0) > risk_rank.get(worst_risk, 0):
+                    worst_risk = r.risk_level
+                total_fuel += float(r.fuel_estimate_liters or 0.0)
+                for h in r.avoided_hazards:
+                    if h not in hazards_seen:
+                        hazards_seen.append(h)
+
+                leg_wps = r.waypoints or []
+                is_last_leg = (leg_i == len(leg_results) - 1)
+                for wp_i, wp in enumerate(leg_wps):
+                    if leg_i > 0 and wp_i == 0:
+                        continue  # Previous leg's arrival already stands at this stop coordinate
+                    is_leg_end = (wp_i == len(leg_wps) - 1)
+                    wp_name = wp.name
+                    if is_leg_end and not is_last_leg:
+                        stop_label = points[leg_i + 1][2]
+                        wp_name = f"Stop {leg_i + 1}: {stop_label}"
+
+                    seg_nm = float(wp.segment_distance_nm or 0.0)
+                    wp_eta = float(wp.eta_hours or 0.0)
+                    cum_nm_wp = round(cum_nm + float(wp.cumulative_distance_nm or 0.0), 1)
+                    eta_wp = round(cum_hrs + wp_eta, 1)
+
+                    combined_wps.append(RouteWaypoint(
+                        index=len(combined_wps),
+                        name=wp_name,
+                        latitude=wp.latitude,
+                        longitude=wp.longitude,
+                        segment_distance_nm=seg_nm,
+                        cumulative_distance_nm=cum_nm_wp,
+                        wave_height_m=wp.wave_height_m,
+                        wind_speed_kts=wp.wind_speed_kts,
+                        wind_direction_deg=wp.wind_direction_deg,
+                        eta_hours=eta_wp,
+                        hazard_proximity_km=wp.hazard_proximity_km,
+                        is_safe=wp.is_safe,
+                        bearing_deg=wp.bearing_deg,
+                        bearing_degrees=wp.bearing_degrees,
+                        bearing_cardinal=wp.bearing_cardinal,
+                        steer_instruction=wp.steer_instruction,
+                    ))
+
+                cum_nm += float(r.total_distance_nm or 0.0)
+                cum_hrs += float(r.estimated_duration_hours or 0.0)
+
+            tot_nm = round(cum_nm, 1)
+            tot_km = round(tot_nm * 1.852, 1)
+            tot_hrs = round(cum_hrs, 1)
+            tot_fuel = round(total_fuel, 1)
+
+            return CandidateRoute(
+                route_id=route_id,
+                route_name=f"{prefix} ({num_stops} Stop{'s' if num_stops > 1 else ''}: {voyage_chain})",
+                total_distance_km=tot_km,
+                total_distance_nm=tot_nm,
+                estimated_duration_hours=tot_hrs,
+                safety_score=min_safety,
+                risk_level=worst_risk,
+                waypoints=combined_wps,
+                weather_summary=f"Multi-leg sea routing across {num_stops} intermediate stop{'s' if num_stops > 1 else ''}: worst-leg safety {min_safety}/100 ({worst_risk.value}).",
+                avoided_hazards=hazards_seen or ["All legs verified clear of mainland/island land crossings."],
+                recommendation_verdict="",
+                fuel_estimate_liters=tot_fuel,
+                fuel_saved_liters=0.0,
+                co2_saved_kg=0.0,
+                fuel_cost_savings_inr=0.0,
+                departure_sst_c=dep_sst,
+                departure_wind_dir_deg=dep_wdir,
+                is_live_weather=any_live,
+            )
+
+        alpha = _combine_strategy(0, "ROUTE-ALPHA-DIRECT", "Route Alpha: Direct Coastal Passage")
+        bravo = _combine_strategy(1, "ROUTE-BRAVO-SAFE-BYPASS", "Route Bravo: Deep-Water & Eco-Zone Bypass Track")
+
+        a_fuel = float(alpha.fuel_estimate_liters or 0.0)
+        b_fuel = float(bravo.fuel_estimate_liters or 0.0)
+        bravo_pref = bravo.safety_score >= alpha.safety_score
+        a_saved = round(max(0.0, b_fuel - a_fuel), 1)
+        b_saved = round(max(0.0, a_fuel - b_fuel), 1)
+
+        alpha.fuel_saved_liters = a_saved
+        alpha.co2_saved_kg = round(a_saved * 2.68, 1)
+        alpha.fuel_cost_savings_inr = round(a_saved * 94.0, 0)
+        bravo.fuel_saved_liters = b_saved
+        bravo.co2_saved_kg = round(b_saved * 2.68, 1)
+        bravo.fuel_cost_savings_inr = round(b_saved * 94.0, 0)
+
+        if bravo_pref:
+            bravo.recommendation_verdict = f"RECOMMENDED: Multi-stop safe clearance ({bravo.safety_score}/100) across {num_stops} stop{'s' if num_stops > 1 else ''}."
+            alpha.recommendation_verdict = f"Shorter direct multi-stop passage ({alpha.total_distance_nm} NM); saves {a_saved} L over offshore detour."
+        else:
+            alpha.recommendation_verdict = f"RECOMMENDED: Safer multi-stop coastal sea state ({alpha.safety_score}/100 vs {bravo.safety_score}/100)."
+            bravo.recommendation_verdict = f"Deep-water offshore bypass ({bravo.total_distance_nm} NM) keeping wider seaward clearance."
+
+        return [alpha, bravo]
 
     @classmethod
     def _assemble_corridor_points(

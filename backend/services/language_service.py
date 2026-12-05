@@ -1,4 +1,5 @@
 import re
+import time
 from typing import Dict, Any, Optional, Tuple, List
 
 class LanguageRegistry:
@@ -1189,7 +1190,7 @@ class LanguageService:
 
         # Map Hinglish to Hindi native translation
         effective_target = "hi" if norm_lang == "hinglish" else norm_lang
-        target_info = self.registry.get(effective_target, self.registry.get("hi"))
+        target_info = self.registry.get(effective_target) or self.registry.get("hi") or {}
         target_name = target_info.get("name", "Hindi")
         native_name = target_info.get("native_name", target_name)
 

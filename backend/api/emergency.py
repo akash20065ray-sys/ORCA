@@ -9,7 +9,7 @@ from backend.utils.logger import logger
 router = APIRouter(prefix="/api/emergency", tags=["Maritime Emergency & SOS"])
 
 # Indian Coast Guard Maritime Rescue Coordination Centres (MRCC)
-COAST_GUARD_MRCC_REGISTRY = [
+COAST_GUARD_MRCC_REGISTRY: List[Dict[str, Any]] = [
     {
         "code": "KOC",
         "name": "MRCC Kochi (Kerala & Lakshadweep Sea)",
@@ -111,7 +111,7 @@ def _find_nearest_port(lat: float, lon: float) -> tuple[Dict[str, Any], float, f
             closest_port = p
 
     dist_nm = km_to_nautical_miles(min_dist)
-    bearing = calculate_initial_compass_bearing((lat, lon), (closest_port["lat"], closest_port["lon"]))
+    bearing = calculate_initial_compass_bearing((float(lat), float(lon)), (float(closest_port["lat"]), float(closest_port["lon"])))
     cardinal = bearing_to_cardinal(bearing)
     return closest_port, round(dist_nm, 1), round(bearing, 1), cardinal
 
@@ -121,7 +121,7 @@ def _find_nearest_ships(lat: float, lon: float) -> List[Dict[str, Any]]:
     Projects dynamic real-time positions relative to the vessel.
     """
     from backend.utils.geo import calculate_initial_compass_bearing, bearing_to_cardinal
-    vessels = [
+    vessels: List[Dict[str, Any]] = [
         {
             "name": "ICGS Samar",
             "type": "Indian Coast Guard Fast Patrol Vessel (FPV)",
@@ -280,9 +280,11 @@ async def broadcast_distress_beacon(req: DistressSignalRequest):
     if not sea_val:
         sea_val = "Awaiting coastal meteorological telemetry"
     desc_val = req.description or req.emergency_description or "Immediate Search & Rescue assistance requested offshore."
+    distress_type_val = req.distress_type or "EMERGENCY_DISTRESS"
     vessel_val = req.vessel_id or "IND-KL-07-ORCA"
     callsign_val = req.callsign or req.vessel_name or "ORCA-INDIA"
     target_rec = req.target_recipient or "ALL_STATIONS"
+    ship_ref: Dict[str, Any] = nearest_ship or {"name": "Nearest AIS Vessel", "distance_nm": "N/A", "vhf_channel": "VHF Ch 16"}
 
     # Official IMO Standard Mayday Voice Transmission Script
     voice_script = (
@@ -291,7 +293,7 @@ async def broadcast_distress_beacon(req: DistressSignalRequest):
         f"CALLSIGN: {callsign_val}.\n"
         f"MAYDAY {vessel_val.upper()}.\n"
         f"MY POSITION IS {req.latitude:.4f} DEGREES {lat_card}, {req.longitude:.4f} DEGREES {lon_card}.\n"
-        f"NATURE OF DISTRESS: {req.distress_type.replace('_', ' ').upper()}.\n"
+        f"NATURE OF DISTRESS: {distress_type_val.replace('_', ' ').upper()}.\n"
         f"I REQUIRE IMMEDIATE SEARCH AND RESCUE ASSISTANCE.\n"
         f"{crew_val} PERSONS ON BOARD.\n"
         f"CURRENT SEA STATE: {sea_val}.\n"
@@ -304,11 +306,11 @@ async def broadcast_distress_beacon(req: DistressSignalRequest):
         f"RECIPIENT: {target_rec}\n"
         f"VESSEL: {vessel_val} (CALLSIGN: {callsign_val})\n"
         f"COORDINATES: {req.latitude:.4f}°{lat_card}, {req.longitude:.4f}°{lon_card}\n"
-        f"DISTRESS TYPE: {req.distress_type}\n"
+        f"DISTRESS TYPE: {distress_type_val}\n"
         f"SOULS ON BOARD: {crew_val}\n"
         f"SEA CONDITIONS: {sea_val}\n"
         f"PRIMARY MRCC: {nearest_mrcc['name']} ({round(dist_nm, 1)} NM away)\n"
-        f"NEAREST SHIP: {nearest_ship['name']} ({nearest_ship['distance_nm']} NM, {nearest_ship['vhf_channel']})\n"
+        f"NEAREST SHIP: {ship_ref['name']} ({ship_ref['distance_nm']} NM, {ship_ref['vhf_channel']})\n"
         f"NEAREST PORT: {port['name']} ({port_dist_nm} NM {port_card})\n"
         f"DETAILS: {desc_val}"
     )
@@ -320,7 +322,7 @@ async def broadcast_distress_beacon(req: DistressSignalRequest):
         "callsign": callsign_val,
         "target_recipient": target_rec,
         "coordinates": {"lat": req.latitude, "lon": req.longitude},
-        "distress_type": req.distress_type,
+        "distress_type": distress_type_val,
         "crew_count": crew_val,
         "nearest_mrcc": nearest_mrcc,
         "nearest_port": port,
@@ -330,11 +332,11 @@ async def broadcast_distress_beacon(req: DistressSignalRequest):
         "status": "ACTIVE_SAR_RESPONSE"
     }
     distress_ledger.append(record)
-    logger.warning(f"🚨 [GMDSS SOS BROADCAST] {dispatch_token} ({target_rec}) from {vessel_val} at ({req.latitude}, {req.longitude}) -> MRCC {nearest_mrcc['name']} & Ship {nearest_ship['name']}")
+    logger.warning(f"🚨 [GMDSS SOS BROADCAST] {dispatch_token} ({target_rec}) from {vessel_val} at ({req.latitude}, {req.longitude}) -> MRCC {nearest_mrcc['name']} & Ship {ship_ref['name']}")
 
     instructions = [
         f"Transmit Voice Mayday on VHF Channel 16 (156.800 MHz) using the script provided below.",
-        f"Nearest vessel '{nearest_ship['name']}' is {nearest_ship['distance_nm']} NM away — monitoring VHF Ch 16 / DSC Ch 70.",
+        f"Nearest vessel '{ship_ref['name']}' is {ship_ref['distance_nm']} NM away — monitoring VHF Ch 16 / DSC Ch 70.",
         f"Indian Coast Guard MRCC '{nearest_mrcc['name']}' has logged this beacon (Fast Interceptor Craft ETA ~{eta_mins} mins).",
         f"Nearest port '{port['name']}' is {port_dist_nm} NM {port_card} — Stand by on VHF Ch 12/16.",
         "Ensure all crew don SOLAS-approved Life Jackets with whistles and emergency lights activated.",

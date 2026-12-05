@@ -1,9 +1,9 @@
 import math
 import re
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 # Pre-indexed coastal ports and marine reference points in Indian & International waters
-COASTAL_PORT_REGISTRY: Dict[str, Dict[str, any]] = {
+COASTAL_PORT_REGISTRY: Dict[str, Dict[str, Any]] = {
     # West Coast - Kerala & Lakshadweep
     "kochi": {"name": "Cochin Port (Kochi)", "lat": 9.9656, "lon": 76.2425, "state": "Kerala", "region": "Arabian Sea"},
     "munambam": {"name": "Munambam Fishing Harbour", "lat": 10.1833, "lon": 76.1667, "state": "Kerala", "region": "Arabian Sea"},
@@ -27,20 +27,25 @@ COASTAL_PORT_REGISTRY: Dict[str, Dict[str, any]] = {
     "tadadi": {"name": "Tadadi Fishing Harbour", "lat": 14.5200, "lon": 74.3700, "state": "Karnataka", "region": "Arabian Sea"},
     "goa": {"name": "Mormugao Port (Goa)", "lat": 15.4187, "lon": 73.8010, "state": "Goa", "region": "Arabian Sea"},
     "mormugao": {"name": "Mormugao Port", "lat": 15.4187, "lon": 73.8010, "state": "Goa", "region": "Arabian Sea"},
-    "panaji": {"name": "Panaji Coast", "lat": 15.4909, "lon": 73.8278, "state": "Goa", "region": "Arabian Sea"},
+    "panaji": {"name": "Malim Jetty (Panaji)", "lat": 15.4909, "lon": 73.8278, "state": "Goa", "region": "Arabian Sea"},
+    "cutbona": {"name": "Cutbona Fishing Jetty (Goa)", "lat": 15.1667, "lon": 73.9500, "state": "Goa", "region": "Arabian Sea"},
 
     # West Coast - Maharashtra & Gujarat
     "mumbai": {"name": "Mumbai Harbour & Sassoon Dock", "lat": 18.9438, "lon": 72.8389, "state": "Maharashtra", "region": "Arabian Sea"},
     "sassoon": {"name": "Sassoon Fishing Dock (Mumbai)", "lat": 18.9142, "lon": 72.8278, "state": "Maharashtra", "region": "Arabian Sea"},
+    "versova": {"name": "Versova Fishing Village (Mumbai)", "lat": 19.1360, "lon": 72.8110, "state": "Maharashtra", "region": "Arabian Sea"},
     "nhava sheva": {"name": "Jawaharlal Nehru Port (JNPT)", "lat": 18.9500, "lon": 72.9500, "state": "Maharashtra", "region": "Arabian Sea"},
-    "alibaug": {"name": "Alibaug Coast", "lat": 18.6414, "lon": 72.8722, "state": "Maharashtra", "region": "Arabian Sea"},
-    "ratnagiri": {"name": "Ratnagiri Port", "lat": 16.9902, "lon": 73.2847, "state": "Maharashtra", "region": "Arabian Sea"},
-    "malvan": {"name": "Malvan Marine Coast", "lat": 16.0600, "lon": 73.4700, "state": "Maharashtra", "region": "Arabian Sea"},
+    "alibaug": {"name": "Alibaug Fishing Jetty", "lat": 18.6414, "lon": 72.8722, "state": "Maharashtra", "region": "Arabian Sea"},
+    "harnai": {"name": "Harnai Fish Landing Centre", "lat": 17.8100, "lon": 73.0950, "state": "Maharashtra", "region": "Arabian Sea"},
+    "ratnagiri": {"name": "Ratnagiri (Mirkarwada Harbour)", "lat": 16.9902, "lon": 73.2847, "state": "Maharashtra", "region": "Arabian Sea"},
+    "malvan": {"name": "Malvan Marine & Fishing Coast", "lat": 16.0600, "lon": 73.4700, "state": "Maharashtra", "region": "Arabian Sea"},
     "veraval": {"name": "Veraval Fishing Port", "lat": 20.9000, "lon": 70.3667, "state": "Gujarat", "region": "Arabian Sea"},
-    "porbandar": {"name": "Porbandar Coast", "lat": 21.6417, "lon": 69.6293, "state": "Gujarat", "region": "Arabian Sea"},
+    "mangrol": {"name": "Mangrol Fishing Harbour", "lat": 21.1167, "lon": 70.1167, "state": "Gujarat", "region": "Arabian Sea"},
+    "porbandar": {"name": "Porbandar Fishing Harbour", "lat": 21.6417, "lon": 69.6293, "state": "Gujarat", "region": "Arabian Sea"},
     "kandla": {"name": "Deendayal Port (Kandla)", "lat": 23.0033, "lon": 70.2189, "state": "Gujarat", "region": "Gulf of Kutch"},
     "mundra": {"name": "Mundra Port", "lat": 22.7400, "lon": 69.7000, "state": "Gujarat", "region": "Gulf of Kutch"},
-    "okha": {"name": "Okha Port", "lat": 22.4667, "lon": 69.0667, "state": "Gujarat", "region": "Arabian Sea"},
+    "okha": {"name": "Okha Port & Fishing Jetty", "lat": 22.4667, "lon": 69.0667, "state": "Gujarat", "region": "Arabian Sea"},
+    "jakhau": {"name": "Jakhau Fishing Harbour", "lat": 23.2300, "lon": 68.7167, "state": "Gujarat", "region": "Arabian Sea"},
 
     # East Coast - Tamil Nadu & Puducherry
     "chennai": {"name": "Chennai Port", "lat": 13.0827, "lon": 80.2707, "state": "Tamil Nadu", "region": "Bay of Bengal"},
@@ -72,9 +77,12 @@ COASTAL_PORT_REGISTRY: Dict[str, Dict[str, any]] = {
     "kolkata": {"name": "Kolkata / Syama Prasad Mookerjee Port", "lat": 22.5726, "lon": 88.3639, "state": "West Bengal", "region": "Bay of Bengal"},
     "haldia": {"name": "Haldia Port", "lat": 22.0253, "lon": 88.0583, "state": "West Bengal", "region": "Bay of Bengal"},
     "digha": {"name": "Digha Coast & Petuaghat Harbour", "lat": 21.6266, "lon": 87.5074, "state": "West Bengal", "region": "Bay of Bengal"},
+    "petuaghat": {"name": "Petuaghat Fishing Harbour", "lat": 21.7890, "lon": 87.8780, "state": "West Bengal", "region": "Bay of Bengal"},
+    "kakdwip": {"name": "Kakdwip Fish Landing Centre", "lat": 21.8760, "lon": 88.1850, "state": "West Bengal", "region": "Bay of Bengal"},
     "sundarbans": {"name": "Sundarbans Marine Delta", "lat": 21.7000, "lon": 88.8000, "state": "West Bengal", "region": "Bay of Bengal"},
     "andaman": {"name": "Port Blair (Andaman)", "lat": 11.6234, "lon": 92.7265, "state": "Andaman & Nicobar", "region": "Andaman Sea"},
     "port blair": {"name": "Port Blair", "lat": 11.6234, "lon": 92.7265, "state": "Andaman & Nicobar", "region": "Andaman Sea"},
+    "junglighat": {"name": "Junglighat Fishing Harbour (Port Blair)", "lat": 11.6620, "lon": 92.7270, "state": "Andaman & Nicobar", "region": "Andaman Sea"},
     "colombo": {"name": "Port of Colombo (Sri Lanka)", "lat": 6.9497, "lon": 79.8433, "state": "Western Province", "region": "Indian Ocean"},
     "male": {"name": "Malé Commercial Harbour", "lat": 4.1755, "lon": 73.5093, "state": "Kaafu Atoll", "region": "Indian Ocean"}
 }
@@ -140,8 +148,11 @@ PORT_SYNONYMS: Dict[str, str] = {
     "ओखा": "okha", "ઓખા": "okha", "मुंद्रा": "mundra", "મુંદ્રા": "mundra",
     "kand": "kandla", "kandla port": "kandla",
     # Compound & Transliterated Port Queries
-    "mumbai bandar": "mumbai", "mumbai port": "mumbai", "bombay port": "mumbai",
-    "kochi port": "kochi", "cochin port": "kochi", "chennai port": "chennai",
+    "mumbai bandar": "mumbai", "mumbai port": "mumbai", "mumbai_port": "mumbai", "bombay port": "mumbai",
+    "kochi port": "kochi", "kochi_port": "kochi", "cochin port": "kochi",
+    "chennai port": "chennai", "chennai_port": "chennai",
+    "new_mangalore": "mangalore", "voc_tuticorin": "tuticorin",
+    "vizhinjam_port": "vizhinjam", "paradip_port": "paradip",
     "odisha port": "paradip", "odisha ports": "paradip", "gujarat port": "kandla",
     "gujarat ports": "kandla", "kerala port": "kochi", "kerala ports": "kochi",
     "tamil nadu port": "chennai", "tamil nadu ports": "chennai",
@@ -206,22 +217,7 @@ def get_bounding_box(lat: float, lon: float, radius_km: float) -> Dict[str, floa
         "max_lon": round(lon + lon_delta, 4),
     }
 
-def find_nearest_port(lat: float, lon: float) -> Tuple[Optional[Dict[str, any]], float]:
-    """Finds the closest port in COASTAL_PORT_REGISTRY to (lat, lon) and its distance in km."""
-    closest = None
-    min_dist = float("inf")
-    for key, info in COASTAL_PORT_REGISTRY.items():
-        p_lat = info.get("lat")
-        p_lon = info.get("lon")
-        if p_lat is None or p_lon is None:
-            continue
-        d = haversine_distance_km(lat, lon, p_lat, p_lon)
-        if d < min_dist:
-            min_dist = d
-            closest = {**info, "id": key}
-    return closest, min_dist
-
-def resolve_location_name(query_text: str) -> Optional[Dict[str, any]]:
+def resolve_location_name(query_text: str) -> Optional[Dict[str, Any]]:
     """
     Matches location names mentioned in natural query text against the coastal port registry,
     or parses explicit coordinates in various formats (e.g. '9.85, 76.15', '9.85°N, 76.15°E',
@@ -349,16 +345,16 @@ def resolve_location_name(query_text: str) -> Optional[Dict[str, any]]:
 
     return None
 
-def find_nearest_port(lat: float, lon: float) -> Tuple[Dict[str, any], float]:
+def find_nearest_port(lat: float, lon: float) -> Tuple[Dict[str, Any], float]:
     """Finds the nearest registered port or coastal landmark to given coordinates."""
     min_dist = float("inf")
-    nearest = None
+    nearest: Optional[Dict[str, Any]] = None
     for key, port in COASTAL_PORT_REGISTRY.items():
         d = haversine_distance_km(lat, lon, port["lat"], port["lon"])
         if d < min_dist:
             min_dist = d
             nearest = port
-    return nearest, min_dist
+    return nearest or {}, min_dist
 
 def get_west_coast_lon(lat: float) -> float:
     """Returns the approximate coastline longitude along India's West Coast for a given latitude."""
