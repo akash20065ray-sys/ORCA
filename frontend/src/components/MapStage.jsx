@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { Maximize2, Minimize2, Navigation2 } from 'lucide-react';
+import { Maximize2, Minimize2, Navigation2, Eraser } from 'lucide-react';
 import { WindyCanvasEngine } from '../engine/WindyCanvasEngine';
 import MapLayersDrawer from './MapLayersDrawer';
 import WindyLegend from './WindyLegend';
+import { ALL_COASTAL_HUBS } from '../data/ports';
 
 const BASEMAP_TILES = {
   satellite: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
@@ -47,6 +48,7 @@ export default function MapStage({
   routeOrigin = null,
   routeDestination = null,
   onDragRouteEndpoint = null,
+  onClearMap = null,
 }) {
   const mapContainerRef = useRef(null);
   const mapInstanceRef = useRef(null);
@@ -173,28 +175,17 @@ export default function MapStage({
     pfz: false,
     buoys: false,
     cyclone: false,
-    ais: false,
-    lighthouses: false,
-    tss: false,
-    bathymetry: false,
-    trenches: false,
     ports: false,
-    mpa: false,
     restricted: false,
   });
+  const [hasSelectedTarget, setHasSelectedTarget] = useState(false);
 
   // Windy Simulation Settings
   const speed = 1.0;
   const density = 3500;
   const [hoverTelemetry, setHoverTelemetry] = useState(null);
 
-  // Unit switchers for live vessel dataset HUD (as requested by user)
-  const [speedUnit, setSpeedUnit] = useState('kt'); // 'kt' | 'km/h' | 'm/s'
-  const [waveUnit, setWaveUnit] = useState('m'); // 'm' | 'ft'
-  const [tempUnit, setTempUnit] = useState('c'); // 'c' | 'f'
-
-  // Live real-time environmental telemetry & spatial map layers fetched from backend
-  const [liveTelemetry, setLiveTelemetry] = useState(null);
+  // Live spatial map layers fetched from backend
   const [liveMapLayers, setLiveMapLayers] = useState({ hazards: [], buoys: [] });
 
   useEffect(() => {
@@ -212,51 +203,6 @@ export default function MapStage({
       .catch(() => {});
     return () => { active = false; };
   }, [shipLocation?.lat, shipLocation?.lon]);
-
-  // Fetch real-time weather & ocean conditions when shipLocation changes
-  useEffect(() => {
-    if (!shipLocation) return;
-    const lat = shipLocation.lat;
-    const lon = shipLocation.lon;
-
-    let isMounted = true;
-    fetch(`/api/weather/current?lat=${lat}&lon=${lon}`)
-      .then((res) => {
-        if (!res.ok) throw new Error('API offline');
-        return res.json();
-      })
-      .then((data) => {
-        if (!isMounted) return;
-        if (data && data.current) {
-          const waveM = data.current.wave_height_meters ?? null;
-          setLiveTelemetry({
-            windKt: data.current.wind_speed_knots ?? null,
-            windDir: data.current.wind_direction_deg ?? null,
-            waveM,
-            sstC: data.current.sst_celsius ?? null,
-            pressureHpa: data.current.surface_pressure_hpa ?? null,
-            seaState: waveM == null ? 'Unavailable' : waveM > 2.2 ? 'Rough Sea' : waveM > 1.25 ? 'Moderate Sea' : 'Safe Sea State',
-            isLive: Boolean(data.is_live_telemetry ?? true),
-          });
-        }
-      })
-      .catch(() => {
-        if (!isMounted) return;
-        setLiveTelemetry({
-          windKt: null,
-          windDir: null,
-          waveM: null,
-          sstC: null,
-          pressureHpa: null,
-          seaState: 'Telemetry Unavailable',
-          isLive: false,
-        });
-      });
-
-    return () => {
-      isMounted = false;
-    };
-  }, [shipLocation]);
 
   // Initialize Map on mount
   useEffect(() => {
@@ -305,6 +251,7 @@ export default function MapStage({
         map.removeLayer(targetBeaconMarkerRef.current);
         targetBeaconMarkerRef.current = null;
       }
+      setHasSelectedTarget(true);
 
       const pulseIcon = L.divIcon({
         className: 'orca-target-pulse-container',
@@ -563,14 +510,51 @@ export default function MapStage({
               }
             });
           } else {
-            const pin = L.circleMarker([wp.latitude, wp.longitude], {
-              radius: 5,
-              fillColor: '#ffffff',
-              color: '#0284c7',
-              weight: 2.5,
-              fillOpacity: 1,
-            }).bindPopup(`<strong>Waypoint ${i + 1}: ${wp.name}</strong><br>Latitude: ${wp.latitude.toFixed(4)}°, Longitude: ${wp.longitude.toFixed(4)}°<br>Leg: ${wp.segment_distance_nm ?? wp.leg_distance_nm ?? 0} NM`);
-            group.addLayer(pin);
+            const stopMatch = wp.name ? wp.name.match(/^Stop\s+(\d+):/i) : null;
+            if (stopMatch) {
+              const stopNum = Number(stopMatch[1]);
+              const iconS = L.divIcon({
+                className: 'orca-endpoint-pin-container',
+                html: `
+                  <div class="orca-map-pin" title="Intermediate Stop ${stopNum} - Drag to adjust" style="filter: drop-shadow(0 3px 6px rgba(2,6,23,0.45));">
+                    <div class="pin-head" style="background: #f59e0b; border-color: #ffffff; color: #0f172a;"><span>${stopNum}</span></div>
+                    <div class="pin-point" style="border-top-color: #f59e0b;"></div>
+                  </div>
+                `,
+                iconSize: [30, 36],
+                iconAnchor: [15, 36],
+                popupAnchor: [0, -36],
+              });
+              const markerS = L.marker([wp.latitude, wp.longitude], {
+                icon: iconS,
+                draggable: true,
+              }).addTo(group);
+              markerS.bindPopup(`
+                <div style="font-family: system-ui, sans-serif; padding: 2px; min-width: 175px;">
+                  <div style="font-weight: 800; color: #d97706; font-size: 13px; margin-bottom: 2px;">⚓ WAYPOINT STOP ${stopNum}</div>
+                  <div style="font-weight: 700; color: #1e293b; font-size: 12px;">${wp.name.replace(/^Stop\s+\d+:\s*/i, '')}</div>
+                  <div style="font-size: 11px; color: #64748b; margin-top: 3px;">${wp.latitude.toFixed(4)}°N, ${wp.longitude.toFixed(4)}°E</div>
+                  <div style="font-size: 10px; color: #0284c7; font-weight: 600; margin-top: 6px; padding-top: 4px; border-top: 1px solid #e2e8f0;">
+                    ⇄ Drag stop on map to recalculate route
+                  </div>
+                </div>
+              `);
+              markerS.on('dragend', (evt) => {
+                const pos = evt.target.getLatLng();
+                if (onDragRouteEndpointRef.current) {
+                  onDragRouteEndpointRef.current(`stop-${stopNum - 1}`, { lat: +pos.lat.toFixed(4), lon: +pos.lng.toFixed(4) });
+                }
+              });
+            } else {
+              const pin = L.circleMarker([wp.latitude, wp.longitude], {
+                radius: 5,
+                fillColor: '#ffffff',
+                color: '#0284c7',
+                weight: 2.5,
+                fillOpacity: 1,
+              }).bindPopup(`<strong>Waypoint ${i + 1}: ${wp.name}</strong><br>Latitude: ${wp.latitude.toFixed(4)}°, Longitude: ${wp.longitude.toFixed(4)}°<br>Leg: ${wp.segment_distance_nm ?? wp.leg_distance_nm ?? 0} NM`);
+              group.addLayer(pin);
+            }
           }
         });
       } else {
@@ -776,34 +760,19 @@ export default function MapStage({
       });
     }
 
-    // 4. Complete Major Commercial Seaports & Terminals (14 Ports + Regional Hubs)
+    // 4. Coastal Commercial Seaports & Fishing Harbours across India
     if (vectorLayers.ports) {
-      const allPorts = [
-        { name: 'Cochin Port (Kochi)', lat: 9.9656, lon: 76.2425, draft: '14.5m', vhf: 'Ch 12/16', type: 'Major Port / ICTT Container Terminal' },
-        { name: 'Jawaharlal Nehru Port (JNPT Mumbai)', lat: 18.9483, lon: 72.9515, draft: '15.0m', vhf: 'Ch 12/16', type: 'India Premier Container Port' },
-        { name: 'Mumbai Port Trust (MBPT)', lat: 18.9320, lon: 72.8520, draft: '11.5m', vhf: 'Ch 12/16', type: 'Natural Deepwater Harbour' },
-        { name: 'Mormugao Port (Goa)', lat: 15.4187, lon: 73.8010, draft: '14.1m', vhf: 'Ch 12/16', type: 'Major Iron Ore & Cruise Port' },
-        { name: 'New Mangalore Port', lat: 12.9230, lon: 74.8190, draft: '15.1m', vhf: 'Ch 12/16', type: 'Major Deepwater Bulk & POL Port' },
-        { name: 'V.O. Chidambaranar Port (Tuticorin)', lat: 8.7642, lon: 78.1348, draft: '14.2m', vhf: 'Ch 12/16', type: 'Major Container & Thermal Port' },
-        { name: 'Chennai Port', lat: 13.0827, lon: 80.2707, draft: '16.5m', vhf: 'Ch 12/16', type: 'East Coast Gateway Hub' },
-        { name: 'Kamarajar Port (Ennore)', lat: 13.2620, lon: 80.3340, draft: '16.0m', vhf: 'Ch 12/16', type: 'Corporatized Energy Port' },
-        { name: 'Visakhapatnam Port (Vizag)', lat: 17.6868, lon: 83.2185, draft: '18.1m', vhf: 'Ch 12/16', type: 'Deepest Inner Harbour on East Coast' },
-        { name: 'Paradip Port', lat: 20.2644, lon: 86.6698, draft: '17.5m', vhf: 'Ch 16', type: 'Major Dry Bulk & Mineral Port' },
-        { name: 'Kolkata / SMP Port', lat: 22.5726, lon: 88.3639, draft: '8.5m', vhf: 'Ch 12/16', type: 'Riverine Major Port' },
-        { name: 'Deendayal Port (Kandla)', lat: 23.0033, lon: 70.2189, draft: '14.5m', vhf: 'Ch 12/16', type: 'Major Liquid & Dry Cargo Port' },
-        { name: 'Vizhinjam International Transshipment Port', lat: 8.3740, lon: 77.0010, draft: '20.0m', vhf: 'Ch 14/16', type: 'Mega Deepwater Transshipment Hub' },
-        { name: 'Port of Colombo (Sri Lanka)', lat: 6.9497, lon: 79.8433, draft: '18.0m', vhf: 'Ch 10/16', type: 'South Asia Gateway Transshipment Hub' },
-      ];
-
-      allPorts.forEach((p) => {
+      ALL_COASTAL_HUBS.forEach((p) => {
+        const isFishing = p.category === 'Fishing Harbour';
+        const pinColor = isFishing ? '#0ea5e9' : '#0f766e';
         const portIcon = L.divIcon({
           className: 'port-marker-icon',
-          html: `<div style="background: #0f766e; width: 13px; height: 13px; border-radius: 4px; border: 2px solid white; box-shadow: 0 0 10px #0f766e;"></div>`,
+          html: `<div style="background: ${pinColor}; width: 12px; height: 12px; border-radius: ${isFishing ? '50%' : '3px'}; border: 2px solid white; box-shadow: 0 0 8px ${pinColor};"></div>`,
           iconSize: [14, 14],
           iconAnchor: [7, 7],
         });
         const m = L.marker([p.lat, p.lon], { icon: portIcon }).bindPopup(
-          `<strong>⚓ ${p.name}</strong><br>Latitude: ${p.lat.toFixed(4)}°, Longitude: ${p.lon.toFixed(4)}°<br>Type: ${p.type}<br>Permissible Draft: <strong>${p.draft}</strong><br>Harbour Control VHF: <strong>${p.vhf}</strong>`
+          `<strong>${isFishing ? '🐟' : '⚓'} ${p.name}</strong><br>Category: <strong>${p.category || 'Port'}</strong> (${p.state})<br>Latitude: ${p.lat.toFixed(4)}°, Longitude: ${p.lon.toFixed(4)}°`
         );
         group.addLayer(m);
       });
@@ -839,126 +808,8 @@ export default function MapStage({
       });
     }
 
-    // 6. International AIS Shipping Trunk Sea Lanes
-    if (vectorLayers.ais) {
-      const trunkCoords = [
-        [11.50, 60.00],
-        [9.50, 68.00],
-        [7.80, 75.00],
-        [5.60, 79.50],
-        [5.80, 85.00],
-      ];
-
-      const aisLine = L.polyline(trunkCoords, {
-        color: '#38bdf8',
-        weight: 3.5,
-        dashArray: '8, 8',
-        opacity: 0.85,
-      }).bindPopup('<strong>International AIS Trunk Shipping Lane</strong><br>Global cargo arterial corridor (Suez - Indian Ocean - Malacca)<br>Avg Traffic Density: 160+ commercial vessels / day');
-      group.addLayer(aisLine);
-    }
-
-    // 7. Coastal Lighthouses & AIS Radio Beacons
-    if (vectorLayers.lighthouses) {
-      const lights = [
-        { name: 'Vypin Lighthouse (Kochi)', lat: 10.003, lon: 76.216, rangeNm: 28, char: 'Fl(4) W 20s', elevation: '46m' },
-        { name: 'Alappuzha Lighthouse', lat: 9.497, lon: 76.319, rangeNm: 24, char: 'Fl W 15s', elevation: '35m' },
-        { name: 'Vizhinjam Lighthouse', lat: 8.382, lon: 76.994, rangeNm: 26, char: 'Fl(2) W 15s', elevation: '57m' },
-        { name: 'Minicoy South End Light', lat: 8.270, lon: 73.045, rangeNm: 31, char: 'Fl(3) W 20s', elevation: '49m' },
-      ];
-
-      lights.forEach((lt) => {
-        const rangeMeters = lt.rangeNm * 1852;
-        const ring = L.circle([lt.lat, lt.lon], {
-          radius: rangeMeters,
-          color: '#eab308',
-          fillColor: '#fde047',
-          fillOpacity: 0.05,
-          weight: 1.2,
-          dashArray: '4, 4',
-        });
-        group.addLayer(ring);
-
-        const ltIcon = L.divIcon({
-          className: 'lighthouse-icon',
-          html: `<div style="background: #eab308; width: 14px; height: 14px; border-radius: 50%; border: 2.5px solid white; box-shadow: 0 0 12px #facc15;"></div>`,
-          iconSize: [14, 14],
-          iconAnchor: [7, 7],
-        });
-        const marker = L.marker([lt.lat, lt.lon], { icon: ltIcon }).bindPopup(
-          `<strong>💡 ${lt.name}</strong><br>Light Character: <code>${lt.char}</code><br>Nominal Optical Range: <strong>${lt.rangeNm} NM</strong><br>Focal Plane Height: ${lt.elevation}<br>Aids to Navigation (AtoN) Active`
-        );
-        group.addLayer(marker);
-      });
-    }
-
-    // 8. Traffic Separation Schemes (TSS Corridors - COLREGS Rule 10)
-    if (vectorLayers.tss) {
-      const tssOutbound = [
-        [9.9656, 76.2425],
-        [9.9200, 76.0500],
-        [9.8500, 75.8000],
-      ];
-      const outLine = L.polyline(tssOutbound, {
-        color: '#8b5cf6',
-        weight: 3.5,
-        opacity: 0.85,
-      }).bindPopup('<strong>Cochin Port TSS Outbound Lane</strong><br>General direction of traffic flow: 247° WSW (COLREGS Rule 10)');
-      group.addLayer(outLine);
-
-      const tssInbound = [
-        [9.8800, 75.7800],
-        [9.9500, 76.0300],
-        [9.9800, 76.2300],
-      ];
-      const inLine = L.polyline(tssInbound, {
-        color: '#a855f7',
-        weight: 3.5,
-        opacity: 0.85,
-      }).bindPopup('<strong>Cochin Port TSS Inbound Lane</strong><br>General direction of traffic flow: 067° ENE (COLREGS Rule 10)');
-      group.addLayer(inLine);
-    }
-
-    // 9. 200m Continental Shelf Edge (Bathymetric Boundary)
-    if (vectorLayers.bathymetry) {
-      const shelfEdge = [
-        [8.20, 76.50],
-        [9.00, 75.90],
-        [9.80, 75.40],
-        [10.50, 75.00],
-        [11.50, 74.30],
-        [12.50, 73.80],
-        [13.50, 73.20],
-      ];
-      const shelfLine = L.polyline(shelfEdge, {
-        color: '#0891b2',
-        weight: 2.2,
-        dashArray: '5, 5',
-        opacity: 0.8,
-      }).bindPopup('<strong>200m Continental Shelf Edge</strong><br>Bathymetric depth contour separating coastal waters from pelagic Arabian basin');
-      group.addLayer(shelfLine);
-    }
-
-    // 10. Deep Ocean Trench & Bathymetric Ridges (3000m+)
-    if (vectorLayers.trenches) {
-      const ridgeCoords = [
-        [14.00, 72.00],
-        [12.00, 72.40],
-        [10.00, 72.80],
-        [8.00, 73.00],
-        [6.00, 73.20],
-      ];
-      const ridgeLine = L.polyline(ridgeCoords, {
-        color: '#1e3a8a',
-        weight: 3.0,
-        dashArray: '3, 6',
-        opacity: 0.8,
-      }).bindPopup('<strong>Chagos-Laccadive Submarine Ridge</strong><br>Underwater oceanic ridge system · Depths 1,800m to 3,400m');
-      group.addLayer(ridgeLine);
-    }
-
-    // 11. Marine Protected Areas (MPAs)
-    if (vectorLayers.mpa) {
+    // 6. Restricted & Protected Marine Zones (MPAs + Naval Exclusion Corridors)
+    if (vectorLayers.restricted) {
       const vembanadCoords = [
         [10.05, 76.10],
         [10.15, 76.18],
@@ -988,10 +839,7 @@ export default function MapStage({
         dashArray: '4, 4',
       }).bindPopup('<strong>Gulf of Mannar Marine Biosphere Reserve (MPA)</strong><br>Coral reef & seagrass sanctuary');
       group.addLayer(mannarPoly);
-    }
 
-    // 12. Naval Restricted Exclusion Zones
-    if (vectorLayers.restricted) {
       const navalCoords = [
         [9.60, 75.60],
         [9.80, 75.75],
@@ -1055,29 +903,6 @@ export default function MapStage({
     }
   }, [focusedPFZ, activePfzHotspots]);
 
-  // Helper unit formatting functions for live ship telemetry
-  const formatSpeed = (kt) => {
-    if (kt == null || Number.isNaN(Number(kt))) return '—';
-    const val = Number(kt);
-    if (speedUnit === 'km/h') return `${(val * 1.852).toFixed(1)} km/h`;
-    if (speedUnit === 'm/s') return `${(val * 0.5144).toFixed(1)} m/s`;
-    return `${val.toFixed(1)} kt`;
-  };
-
-  const formatWave = (meters) => {
-    if (meters == null || Number.isNaN(Number(meters))) return '—';
-    const val = Number(meters);
-    if (waveUnit === 'ft') return `${(val * 3.28084).toFixed(1)} ft`;
-    return `${val.toFixed(1)} m`;
-  };
-
-  const formatTemp = (celsius) => {
-    if (celsius == null || Number.isNaN(Number(celsius))) return '—';
-    const val = Number(celsius);
-    if (tempUnit === 'f') return `${(val * 1.8 + 32).toFixed(1)} °F`;
-    return `${val.toFixed(1)} °C`;
-  };
-
   // Live GPS geolocation handler
   const handleLiveLocation = () => {
     setIsLocating(true);
@@ -1138,6 +963,45 @@ export default function MapStage({
     userMarkerRef.current = marker;
   }, [userVessel]);
 
+  const handleClearMap = () => {
+    setActiveWindyMode(null);
+    setHoverTelemetry(null);
+    setVectorLayers({
+      routes: false,
+      pfz: false,
+      buoys: false,
+      cyclone: false,
+      ports: false,
+      restricted: false,
+    });
+    setActivePfzHotspots([]);
+    setUserVessel(null);
+    setHasSelectedTarget(false);
+    if (mapInstanceRef.current) {
+      if (targetBeaconMarkerRef.current) {
+        mapInstanceRef.current.removeLayer(targetBeaconMarkerRef.current);
+        targetBeaconMarkerRef.current = null;
+      }
+      if (userMarkerRef.current) {
+        mapInstanceRef.current.removeLayer(userMarkerRef.current);
+        userMarkerRef.current = null;
+      }
+      mapInstanceRef.current.closePopup();
+    }
+    if (onClearMap) {
+      onClearMap();
+    }
+  };
+
+  const hasMapOverlaysActive =
+    Boolean(activeWindyMode) ||
+    Boolean(focusedRoute) ||
+    Boolean(focusedPFZ) ||
+    activePfzHotspots.length > 0 ||
+    hasSelectedTarget ||
+    Boolean(userVessel) ||
+    Object.values(vectorLayers).some(Boolean);
+
   return (
     <div className="map-stage-container">
       {/* Top Floating Map Picking Mode Guidance Banner */}
@@ -1147,7 +1011,11 @@ export default function MapStage({
             <span className={`picking-pulse-orb ${routePickMode}`} />
             <div className="picking-text-group">
               <span className="picking-badge-label">
-                {routePickMode === 'origin' ? 'SELECT DEPARTURE POINT (A)' : 'SELECT DESTINATION POINT (B)'}
+                {routePickMode === 'origin'
+                  ? 'SELECT DEPARTURE POINT (A)'
+                  : routePickMode === 'destination'
+                  ? 'SELECT DESTINATION POINT (B)'
+                  : `SELECT INTERMEDIATE STOP (${Number(String(routePickMode).replace('stop-', '')) + 1})`}
               </span>
               <span className="picking-instruction">Click anywhere on the water or coastline to lock position</span>
             </div>
@@ -1207,42 +1075,32 @@ export default function MapStage({
         </button>
       </div>
 
-      {/* Permanent Real-Time Cursor HUD (Positioned at Right Bottom: strictly Latitude & Longitude only) */}
-      <div className="map-cursor-hud">
-        <div className="cursor-hud-item">
-          <span className="cursor-hud-label">Latitude:</span>
-          <span className="cursor-hud-val">{cursorCoords.lat.toFixed(4)}°</span>
-        </div>
-        <div className="cursor-hud-divider" />
-        <div className="cursor-hud-item">
-          <span className="cursor-hud-label">Longitude:</span>
-          <span className="cursor-hud-val">{cursorCoords.lon.toFixed(4)}°</span>
-        </div>
-      </div>
+      {/* Bottom-Right Bar: Glassy Clear Map Pill (Left) + Real-Time Cursor HUD (Right) */}
+      <div className="map-bottom-right-bar">
+        {!hideLayersControl && hasMapOverlaysActive && (
+          <button
+            type="button"
+            className="map-clear-pill"
+            onClick={handleClearMap}
+            title="Clear all active map overlays, routes, PFZ zones, and markers"
+          >
+            <Eraser size={14} />
+            <span>Clear Map</span>
+          </button>
+        )}
 
-      {/* When in Route Planner: Compact, Simple Live Vessel HUD (Small and Simple as requested) */}
-      {hideLayersControl && shipLocation && (
-        <div className="map-ship-telemetry-bottom-overlay compact-route-hud">
-          <div className="compact-hud-content">
-            <span className="live-pulse-dot" />
-            <span className="compact-loc">
-              📍 <strong>{shipLocation.name?.split('(')[0]?.trim() || 'Ship Position'}:</strong> {shipLocation.lat.toFixed(4)}°N, {shipLocation.lon.toFixed(4)}°E
-            </span>
-            <span className="compact-sep">·</span>
-            <span className="compact-val">
-              💨 {liveTelemetry ? `${formatSpeed(liveTelemetry.windKt)}${liveTelemetry.windDir != null ? ` ${bearingToCardinal(liveTelemetry.windDir)}` : ''}` : '—'}
-            </span>
-            <span className="compact-sep">·</span>
-            <span className="compact-val">🌊 {liveTelemetry ? formatWave(liveTelemetry.waveM) : '—'}</span>
-            <span className="compact-sep">·</span>
-            <span className="compact-val">🌡️ {liveTelemetry ? formatTemp(liveTelemetry.sstC) : '—'}</span>
-            <span className="compact-sep">·</span>
-            <span className="compact-status">
-              {liveTelemetry?.waveM != null && liveTelemetry.waveM > 2.2 ? '🟠' : '🟢'} {liveTelemetry?.seaState || 'Checking...'}
-            </span>
+        <div className="map-cursor-hud">
+          <div className="cursor-hud-item">
+            <span className="cursor-hud-label">Latitude:</span>
+            <span className="cursor-hud-val">{cursorCoords.lat.toFixed(4)}°</span>
+          </div>
+          <div className="cursor-hud-divider" />
+          <div className="cursor-hud-item">
+            <span className="cursor-hud-label">Longitude:</span>
+            <span className="cursor-hud-val">{cursorCoords.lon.toFixed(4)}°</span>
           </div>
         </div>
-      )}
+      </div>
 
       {/* Bottom Windy Scale Bar Legend (Only when windy mode active and not in static route mode) */}
       {!isStaticMap && activeWindyMode && (

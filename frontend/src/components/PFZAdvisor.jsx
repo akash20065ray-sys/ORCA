@@ -31,6 +31,7 @@ import {
   Minimize2,
 } from 'lucide-react';
 import { exportPFZAdvisoryPDF } from '../utils/pdfExport';
+import { FISHING_HARBOURS, groupByState } from '../data/ports';
 
 // Dynamic Great-Circle Bearing and 16-point Cardinal Heading Computations
 function calculateBearing(lat1, lon1, lat2, lon2) {
@@ -50,17 +51,9 @@ function bearingToCardinal(deg) {
 
 const COASTAL_HARBORS = [
   { id: 'all', name: 'All India (National INCOIS Dataset)', state: 'National Basin', lat: 9.9656, lon: 76.2425 },
-  { id: 'kochi', name: 'Cochin Fisheries Harbour', state: 'Kerala', lat: 9.9656, lon: 76.2425 },
-  { id: 'munambam', name: 'Munambam Fishing Harbour', state: 'Kerala', lat: 10.1833, lon: 76.1667 },
-  { id: 'mumbai', name: 'Sassoon Dock, Mumbai', state: 'Maharashtra', lat: 18.9142, lon: 72.8278 },
-  { id: 'chennai', name: 'Kasimedu Harbour, Chennai', state: 'Tamil Nadu', lat: 13.1189, lon: 80.2978 },
-  { id: 'visakhapatnam', name: 'Visakhapatnam Fishing Harbour', state: 'Andhra Pradesh', lat: 17.6868, lon: 83.2185 },
-  { id: 'goa', name: 'Malim Jetty, Panaji', state: 'Goa', lat: 15.4909, lon: 73.8278 },
-  { id: 'mangalore', name: 'Old Mangalore Bunder', state: 'Karnataka', lat: 12.9230, lon: 74.8190 },
-  { id: 'tuticorin', name: 'V.O.C. Harbour, Tuticorin', state: 'Tamil Nadu', lat: 8.7642, lon: 78.1348 },
-  { id: 'veraval', name: 'Veraval Fishing Port', state: 'Gujarat', lat: 20.9000, lon: 70.3667 },
-  { id: 'paradip', name: 'Paradip Fishing Harbour', state: 'Odisha', lat: 20.2644, lon: 86.6698 },
+  ...FISHING_HARBOURS,
 ];
+const HARBOUR_GROUPS = groupByState(FISHING_HARBOURS);
 
 export const FLEET_PROFILES = [
   {
@@ -110,7 +103,7 @@ export const FLEET_PROFILES = [
   },
   {
     id: 'deep_sea_trawler',
-    name: 'Commercial Deep-Sea Trawler',
+    name: 'Deep-Sea Fishing Trawler',
     subtitle: '120–250 HP Heavy Diesel Steel/Wooden Vessel',
     craftType: 'deep_sea',
     maxRangeNM: 80.0,
@@ -129,6 +122,7 @@ export default function PFZAdvisor({ onFocusPFZ }) {
   const { t } = useLanguage();
   const [selectedHarbor, setSelectedHarbor] = useState('kochi');
   const [zones, setZones] = useState([]);
+  const [inlandError, setInlandError] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isUsingGps, setIsUsingGps] = useState(false);
 
@@ -192,9 +186,23 @@ export default function PFZAdvisor({ onFocusPFZ }) {
     });
 
     fetch(`/api/pfz/forecast?${queryParams.toString()}`)
-      .then((res) => res.json())
-      .then((data) => {
+      .then(async (res) => {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const detail = data?.detail || data;
+          if (res.status === 400 && detail?.error === 'inland_location') {
+            setIsLoading(false);
+            setZones([]);
+            setInlandError(detail);
+            if (locationLabel) {
+              setLaunchLocation({ lat, lon, name: locationLabel });
+            }
+            return;
+          }
+          throw new Error(detail?.message || `HTTP ${res.status}`);
+        }
         setIsLoading(false);
+        setInlandError(null);
         const list = Array.isArray(data) ? data : data.zones || [];
         setZones(list);
         setLastRefreshedAt(new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
@@ -460,50 +468,93 @@ export default function PFZAdvisor({ onFocusPFZ }) {
   };
 
   return (
-    <div className="pfz-advisor-panel">
-      {/* Panel Header */}
-      <div className="panel-header">
-        <Fish size={20} className="panel-header-icon" />
-        <div>
-          <h3 className="panel-title">{t('pfzTitle', 'INCOIS Potential Fishing Zones (PFZ)')}</h3>
-          <span className="panel-sub">{t('pfzSub', 'Thermal Front & Chlorophyll-a Oceanographic Correlation')}</span>
-        </div>
-      </div>
-
-      {/* Fleet Profile Selector Pill Bar */}
-      <div className="fleet-profile-bar" style={{ margin: '14px 0 12px 0', background: '#ffffff', padding: '14px 16px', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <Anchor size={15} style={{ color: activeProfile.color }} />
-            <span style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-              Select Fisherman Fleet Profile:
-            </span>
+    <div className="pfz-advisor-panel" style={{ padding: '14px 20px', maxWidth: '1520px', margin: '0 auto' }}>
+      {/* Unified Compact Top Control Bar */}
+      <div
+        className="pfz-compact-toolbar"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '10px',
+          marginBottom: '12px',
+          padding: '8px 14px',
+          background: '#ffffff',
+          border: '1px solid #e2e8f0',
+          borderRadius: '12px',
+          flexWrap: 'wrap',
+          boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', flex: 1 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '7px', paddingRight: '10px', borderRight: '1px solid #e2e8f0' }}>
+            <div style={{ width: '30px', height: '30px', borderRadius: '8px', background: '#ecfdf5', border: '1px solid #a7f3d0', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <Fish size={17} style={{ color: '#059669' }} />
+            </div>
+            <h3 style={{ margin: 0, fontSize: '15px', fontWeight: '700', color: '#0f172a', whiteSpace: 'nowrap' }}>
+              {t('pfzTitle', 'PFZ Advisor')}
+            </h3>
           </div>
+
+          <select
+            value={selectedHarbor}
+            onChange={(e) => {
+              setIsUsingGps(false);
+              setSelectedHarbor(e.target.value);
+            }}
+            className="select-input"
+            style={{
+              minWidth: '215px',
+              maxWidth: '280px',
+              padding: '6px 10px',
+              fontSize: '12.5px',
+              fontWeight: '600',
+              background: '#f8fafc',
+              color: '#0f172a',
+              border: '1px solid #cbd5e1',
+              borderRadius: '8px',
+            }}
+          >
+            <option value="all">All India (National INCOIS Dataset)</option>
+            {HARBOUR_GROUPS.map(([stateName, items]) => (
+              <optgroup key={stateName} label={`${stateName} Fishing Harbours`}>
+                {items.map((h) => (
+                  <option key={h.id} value={h.id}>
+                    {h.name}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+            {selectedHarbor === 'gps' && <option value="gps">📍 {launchLocation.name}</option>}
+            {selectedHarbor === 'custom_map' && <option value="custom_map">📍 {launchLocation.name}</option>}
+          </select>
 
           <button
             type="button"
-            onClick={() => setShowProfileModal(true)}
+            onClick={handleUseGps}
+            title="Lock onto device GPS coordinates"
             style={{
               display: 'flex',
               alignItems: 'center',
               gap: '5px',
-              padding: '5px 10px',
+              padding: '6px 10px',
               fontSize: '11.5px',
               fontWeight: '600',
-              background: '#f0f9ff',
-              color: '#0284c7',
-              border: '1px solid #bae6fd',
+              background: isUsingGps ? '#059669' : '#0f172a',
+              color: '#ffffff',
+              border: 'none',
               borderRadius: '8px',
-              cursor: 'pointer'
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
             }}
           >
-            <Sliders size={12} />
-            <span>Customize Specs</span>
+            <Crosshair size={13} />
+            <span>{isUsingGps ? 'GPS Locked' : 'GPS'}</span>
           </button>
         </div>
 
-        {/* 4 Indian Coastal Craft Type Pills */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(135px, 1fr))', gap: '8px' }}>
+        {/* Inline Compact Fleet Profile Pills + Specs + PDF */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
           {FLEET_PROFILES.map((p) => {
             const isSelected = p.id === activeProfileId;
             return (
@@ -517,205 +568,191 @@ export default function PFZAdvisor({ onFocusPFZ }) {
                     maxRangeNM: p.maxRangeNM,
                     fuelBurnLPerNM: p.fuelBurnLPerNM,
                     fuelCostPerL: p.fuelCostPerL,
-                    waveToleranceM: p.waveToleranceM
+                    waveToleranceM: p.waveToleranceM,
                   }));
                 }}
+                title={`${p.name} (≤${p.maxRangeNM} NM · ${p.fuelBurnLPerNM} L/NM · ≤${p.waveToleranceM}m)`}
                 style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: 'flex-start',
-                  padding: '9px 11px',
+                  padding: '5px 10px',
+                  fontSize: '11.5px',
+                  fontWeight: '600',
                   background: isSelected ? '#eff6ff' : '#f8fafc',
-                  border: isSelected ? `1.5px solid ${p.color}` : '1px solid #e2e8f0',
-                  borderRadius: '10px',
+                  color: isSelected ? '#0369a1' : '#334155',
+                  border: isSelected ? `1.5px solid ${p.color}` : '1px solid #cbd5e1',
+                  borderRadius: '8px',
                   cursor: 'pointer',
-                  textAlign: 'left',
-                  transition: 'all 0.15s ease'
+                  whiteSpace: 'nowrap',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', width: '100%', marginBottom: '3px' }}>
-                  <span style={{ fontSize: '12px', fontWeight: '700', color: isSelected ? '#0369a1' : '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    {p.name.split('(')[0].trim()}
-                  </span>
-                </div>
-                <div style={{ fontSize: '10.5px', color: '#64748b', fontFamily: 'var(--font-mono)' }}>
-                  &le;{p.maxRangeNM} NM · {p.fuelBurnLPerNM} L/NM
-                </div>
+                {p.name.split('(')[0].replace('Commercial ', '').replace('Motorized ', '').replace('Traditional ', '').trim()}
               </button>
             );
           })}
-        </div>
 
-        {/* Active Profile Specs Summary Strip */}
-        <div style={{ marginTop: '10px', padding: '8px 12px', background: '#f8fafc', borderRadius: '8px', border: '1px solid #e2e8f0', display: 'flex', flexWrap: 'wrap', gap: '14px', fontSize: '11.5px' }}>
-          <div><span style={{ color: '#64748b' }}>Active Craft:</span> <strong style={{ color: '#0f172a' }}>{activeProfile.name}</strong></div>
-          <div><span style={{ color: '#64748b' }}>Range Limit:</span> <strong style={{ color: '#0284c7' }}>&le;{effectiveMaxRange} NM</strong></div>
-          <div><span style={{ color: '#64748b' }}>Fuel Burn:</span> <strong style={{ color: '#059669' }}>{effectiveFuelRate} L/NM (₹{effectiveFuelCost}/L)</strong></div>
-          <div><span style={{ color: '#64748b' }}>Safe Waves:</span> <strong style={{ color: '#b45309' }}>&le;{effectiveWaveLimit}m</strong></div>
-          <div><span style={{ color: '#64748b' }}>Target Catch:</span> <strong style={{ color: '#334155' }}>{activeProfile.primarySpecies.split(',')[0]}</strong></div>
-        </div>
-      </div>
-
-      {/* Interactive Boat Launch Location Selector with Leaflet Mini-Map */}
-      <div className="launch-picker-container" style={{ margin: '12px 0 16px 0', background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '14px 16px', boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <MapPin size={16} style={{ color: '#0284c7' }} />
-            <div>
-              <div style={{ fontSize: '10.5px', color: '#64748b', textTransform: 'uppercase', fontWeight: '700' }}>Fisherman Departure / Beach Launch:</div>
-              <div style={{ fontSize: '13.5px', fontWeight: '700', color: '#0f172a' }}>{launchLocation.name}</div>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <button
-              type="button"
-              onClick={handleUseGps}
-              title="Lock onto device GPS coordinates"
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                padding: '7px 12px',
-                fontSize: '11.5px',
-                fontWeight: '600',
-                background: isUsingGps ? '#059669' : '#0f172a',
-                color: '#ffffff',
-                border: 'none',
-                borderRadius: '8px',
-                cursor: 'pointer',
-              }}
-            >
-              <Crosshair size={13} />
-              <span>{isUsingGps ? 'GPS Locked' : 'Use Live GPS'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowMiniMap(!showMiniMap)}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                padding: '7px 12px',
-                fontSize: '11.5px',
-                fontWeight: '600',
-                background: showMiniMap ? '#eff6ff' : '#ffffff',
-                color: showMiniMap ? '#0369a1' : '#334155',
-                border: `1px solid ${showMiniMap ? '#0284c7' : '#cbd5e1'}`,
-                borderRadius: '8px',
-                cursor: 'pointer'
-              }}
-            >
-              <MapIcon size={13} />
-              <span>{showMiniMap ? 'Hide Map Picker' : 'Pick on Map'}</span>
-              {showMiniMap ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-            </button>
-          </div>
-        </div>
-
-        {/* Quick Harbor Presets Dropdown */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: showMiniMap ? '10px' : '0' }}>
-          <span style={{ fontSize: '11.5px', color: '#64748b', fontWeight: '600', whiteSpace: 'nowrap' }}>Choose Harbor:</span>
-          <select
-            value={selectedHarbor}
-            onChange={(e) => {
-              setIsUsingGps(false);
-              setSelectedHarbor(e.target.value);
-            }}
-            className="select-input"
+          <button
+            type="button"
+            onClick={() => setShowProfileModal(true)}
             style={{
-              flex: 1,
-              padding: '7px 10px',
-              fontSize: '12.5px',
-              background: '#f8fafc',
-              color: '#0f172a',
-              border: '1px solid #cbd5e1',
-              borderRadius: '8px'
+              display: 'flex',
+              alignItems: 'center',
+              gap: '4px',
+              padding: '5px 9px',
+              fontSize: '11.5px',
+              fontWeight: '600',
+              background: '#f0f9ff',
+              color: '#0284c7',
+              border: '1px solid #bae6fd',
+              borderRadius: '8px',
+              cursor: 'pointer',
             }}
+            title="Customize fuel rate, boat range, and wave tolerance"
           >
-            {COASTAL_HARBORS.map((h) => (
-              <option key={h.id} value={h.id}>
-                {h.name} — {h.state}
-              </option>
-            ))}
-            {selectedHarbor === 'gps' && <option value="gps">📍 {launchLocation.name}</option>}
-            {selectedHarbor === 'custom_map' && <option value="custom_map">📍 {launchLocation.name}</option>}
-          </select>
-        </div>
+            <Sliders size={12} />
+            <span>Specs</span>
+          </button>
 
-        {/* Interactive Leaflet Mini-Map Component */}
-        {showMiniMap && (
-          <div style={{ position: 'relative', marginTop: '10px' }}>
-            <div
-              ref={miniMapContainerRef}
-              style={{
-                width: '100%',
-                height: isMapExpanded ? '580px' : '420px',
-                borderRadius: '10px',
-                overflow: 'hidden',
-                border: '1px solid #334155',
-                boxShadow: 'inset 0 2px 10px rgba(0, 0, 0, 0.45)',
-                transition: 'height 0.25s ease',
-              }}
-            />
-            {/* Interactive Overlay Instruction Badge */}
-            <div
-              style={{
-                position: 'absolute',
-                top: '8px',
-                left: '8px',
-                zIndex: 999,
-                background: 'rgba(15, 23, 42, 0.9)',
-                backdropFilter: 'blur(4px)',
-                padding: '5px 12px',
-                borderRadius: '6px',
-                border: '1px solid rgba(56, 189, 248, 0.3)',
-                fontSize: '11px',
-                color: '#f1f5f9',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                pointerEvents: 'none',
-                boxShadow: '0 2px 8px rgba(0, 0, 0, 0.4)',
-              }}
-            >
-              <span>👉</span>
-              <span>Click coast or drag 🚤 Boat to calculate PFZ routes</span>
+          <button
+            type="button"
+            onClick={handleDownloadPFZReport}
+            disabled={!zones || zones.length === 0}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '5px',
+              padding: '6px 10px',
+              fontSize: '11.5px',
+              fontWeight: '600',
+              background: '#059669',
+              color: '#ffffff',
+              border: 'none',
+              borderRadius: '8px',
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+            }}
+            title="Download Official PFZ Advisory Bulletin PDF"
+          >
+            <Download size={12} />
+            <span>PDF</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Main Split Workspace: Left Interactive Map | Right ROI & PFZ Zones */}
+      <div className="pfz-split-workspace">
+        {/* LEFT COLUMN: Interactive Boat Launch & PFZ Hotspot Map */}
+        <div
+          className="pfz-split-map-col"
+          style={{
+            background: '#ffffff',
+            border: '1px solid #e2e8f0',
+            borderRadius: '12px',
+            padding: '12px',
+            boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginBottom: '8px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '7px', minWidth: 0 }}>
+              <MapPin size={15} style={{ color: '#0284c7', flexShrink: 0 }} />
+              <div style={{ fontSize: '13px', fontWeight: '700', color: '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {launchLocation.name}
+              </div>
             </div>
 
-            {/* Panoramic / Standard Map Size Toggle */}
-            <button
-              type="button"
-              onClick={() => setIsMapExpanded(!isMapExpanded)}
-              style={{
-                position: 'absolute',
-                top: '8px',
-                right: '8px',
-                zIndex: 999,
-                background: 'rgba(15, 23, 42, 0.9)',
-                backdropFilter: 'blur(4px)',
-                padding: '5px 10px',
-                borderRadius: '6px',
-                border: '1px solid rgba(56, 189, 248, 0.35)',
-                fontSize: '11px',
-                fontWeight: '600',
-                color: '#38bdf8',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                cursor: 'pointer',
-                boxShadow: '0 2px 8px rgba(0, 0, 0, 0.4)',
-                transition: 'all 0.15s ease',
-              }}
-              title={isMapExpanded ? 'Compact map view' : 'Expand map for wide tactical exploration'}
-            >
-              {isMapExpanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-              <span>{isMapExpanded ? 'Standard Map' : 'Panoramic View'}</span>
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <button
+                type="button"
+                onClick={() => setShowMiniMap(!showMiniMap)}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '4px 8px',
+                  fontSize: '11px',
+                  fontWeight: '600',
+                  background: '#f8fafc',
+                  color: '#334155',
+                  border: '1px solid #cbd5e1',
+                  borderRadius: '7px',
+                  cursor: 'pointer',
+                }}
+              >
+                <MapIcon size={12} />
+                <span>{showMiniMap ? 'Hide' : 'Show Map'}</span>
+              </button>
+            </div>
           </div>
-        )}
-      </div>
+
+          {showMiniMap && (
+            <div style={{ position: 'relative' }}>
+              <div
+                ref={miniMapContainerRef}
+                style={{
+                  width: '100%',
+                  height: isMapExpanded ? '660px' : 'calc(100vh - 205px)',
+                  minHeight: '450px',
+                  maxHeight: '640px',
+                  borderRadius: '10px',
+                  overflow: 'hidden',
+                  border: '1px solid #334155',
+                  boxShadow: 'inset 0 2px 10px rgba(0, 0, 0, 0.45)',
+                  transition: 'height 0.25s ease',
+                }}
+              />
+              {/* Bottom-left instruction badge cleanly away from top-left +/- zoom controls */}
+              <div
+                style={{
+                  position: 'absolute',
+                  bottom: '10px',
+                  left: '10px',
+                  zIndex: 999,
+                  background: 'rgba(15, 23, 42, 0.84)',
+                  backdropFilter: 'blur(8px)',
+                  padding: '5px 11px',
+                  borderRadius: '7px',
+                  border: '1px solid rgba(56, 189, 248, 0.35)',
+                  fontSize: '11px',
+                  color: '#f1f5f9',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  pointerEvents: 'none',
+                  boxShadow: '0 4px 12px rgba(0, 0, 0, 0.35)',
+                }}
+              >
+                <span>👉</span>
+                <span>Click coast or drag 🚤 Boat to update PFZ routes</span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setIsMapExpanded(!isMapExpanded)}
+                style={{
+                  position: 'absolute',
+                  top: '10px',
+                  right: '10px',
+                  zIndex: 999,
+                  background: 'rgba(15, 23, 42, 0.84)',
+                  backdropFilter: 'blur(8px)',
+                  padding: '5px 10px',
+                  borderRadius: '7px',
+                  border: '1px solid rgba(56, 189, 248, 0.35)',
+                  fontSize: '11px',
+                  fontWeight: '600',
+                  color: '#38bdf8',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  cursor: 'pointer',
+                  boxShadow: '0 4px 12px rgba(0, 0, 0, 0.35)',
+                }}
+                title={isMapExpanded ? 'Compact map view' : 'Expand map height'}
+              >
+                {isMapExpanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                <span>{isMapExpanded ? 'Standard' : 'Expand Map'}</span>
+              </button>
+            </div>
+          )}
+        </div>
 
       {/* Fleet Profile Customization Modal */}
       {showProfileModal && (
@@ -852,6 +889,8 @@ export default function PFZAdvisor({ onFocusPFZ }) {
         </div>
       )}
 
+      {/* RIGHT COLUMN: ROI, Ocean Telemetry & Zone Advisory Cards */}
+      <div className="pfz-split-right-col">
       {/* Advisory Cards List */}
       <div className="pfz-cards-list">
         {/* Real-Time Live Ocean & Atmosphere Telemetry Header Ribbon */}
@@ -944,7 +983,64 @@ export default function PFZAdvisor({ onFocusPFZ }) {
           </div>
         )}
 
-        {!isLoading && zones.length === 0 && (
+        {!isLoading && inlandError && (
+          <div style={{ textAlign: 'center', padding: '28px 22px', color: '#334155', background: '#fffbeb', borderRadius: '12px', border: '1.5px solid #fde68a', marginBottom: '16px' }}>
+            <AlertTriangle size={28} style={{ color: '#d97706', marginBottom: '8px' }} />
+            <div style={{ fontSize: '15px', color: '#0f172a', fontWeight: '700', marginBottom: '6px' }}>
+              Inland Location Selected — Sea Access Required
+            </div>
+            <p style={{ fontSize: '12.5px', color: '#475569', maxWidth: '520px', margin: '0 auto 14px auto', lineHeight: '1.55' }}>
+              {inlandError.message}
+            </p>
+            {inlandError.nearest_harbour && (
+              <button
+                type="button"
+                onClick={() => {
+                  const nh = inlandError.nearest_harbour;
+                  setInlandError(null);
+                  setIsUsingGps(false);
+                  const matched = COASTAL_HARBORS.find((h) => h.id === nh.id);
+                  if (matched) {
+                    setSelectedHarbor(matched.id);
+                    setLaunchLocation({ lat: matched.lat, lon: matched.lon, name: `${matched.name}, ${matched.state}` });
+                    if (miniMapInstanceRef.current) {
+                      miniMapInstanceRef.current.flyTo([matched.lat, matched.lon], 10, { duration: 0.9 });
+                    }
+                  } else {
+                    const label = `${nh.name}${nh.state ? `, ${nh.state}` : ''}`;
+                    setSelectedHarbor('custom_map');
+                    setLaunchLocation({ lat: nh.lat, lon: nh.lon, name: label });
+                    fetchPFZAdvisories(nh.lat, nh.lon, label);
+                    if (miniMapInstanceRef.current) {
+                      miniMapInstanceRef.current.flyTo([nh.lat, nh.lon], 10, { duration: 0.9 });
+                    }
+                  }
+                }}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '7px',
+                  padding: '9px 16px',
+                  fontSize: '12.5px',
+                  fontWeight: '700',
+                  background: '#0284c7',
+                  color: '#ffffff',
+                  border: 'none',
+                  borderRadius: '8px',
+                  cursor: 'pointer',
+                  boxShadow: '0 2px 6px rgba(2, 132, 199, 0.28)',
+                }}
+              >
+                <Anchor size={14} />
+                <span>
+                  Jump to Nearest Coastal Harbour: {inlandError.nearest_harbour.name} ({inlandError.nearest_harbour.distance_km} km)
+                </span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {!isLoading && !inlandError && zones.length === 0 && (
           <div style={{ textAlign: 'center', padding: '36px', color: '#64748b', background: '#ffffff', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
             <AlertTriangle size={24} style={{ color: '#d97706', marginBottom: '8px' }} />
             <div style={{ fontSize: '14px', color: '#0f172a', fontWeight: '700' }}>No Fishing Zones within Craft Range Limit ({effectiveMaxRange} NM)</div>
@@ -1290,17 +1386,17 @@ export default function PFZAdvisor({ onFocusPFZ }) {
         })}
       </div>
 
-      {/* Down at Last: Single Official Download Option for PFZ */}
+      {/* Down at Last: Single Official Download Option for PFZ (Inside Right Column) */}
       <div
         className="pfz-bottom-download-bar"
         style={{
-          marginTop: '24px',
-          paddingTop: '18px',
-          borderTop: '1px solid #1e293b',
+          marginTop: '14px',
+          paddingTop: '14px',
+          borderTop: '1px solid #e2e8f0',
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
-          gap: '8px',
+          gap: '6px',
         }}
       >
         <button
@@ -1309,30 +1405,31 @@ export default function PFZAdvisor({ onFocusPFZ }) {
           onClick={handleDownloadPFZReport}
           style={{
             width: '100%',
-            maxWidth: '560px',
-            padding: '13px 20px',
+            padding: '12px 18px',
             background: 'linear-gradient(135deg, #059669 0%, #047857 100%)',
             color: '#ffffff',
             border: '1px solid rgba(16, 185, 129, 0.4)',
             borderRadius: '10px',
             fontWeight: '700',
-            fontSize: '13.5px',
+            fontSize: '13px',
             cursor: 'pointer',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            gap: '10px',
-            boxShadow: '0 6px 18px rgba(5, 150, 105, 0.25)',
+            gap: '8px',
+            boxShadow: '0 6px 18px rgba(5, 150, 105, 0.22)',
             transition: 'all 0.2s ease',
           }}
         >
-          <Download size={18} />
+          <Download size={16} />
           Download Official PFZ Advisory Bulletin (PDF)
         </button>
-        <div style={{ fontSize: '11px', color: '#94a3b8', textAlign: 'center' }}>
-          Official INCOIS & MoES format · Real-time satellite SST thermal fronts, compass steer angles, fuel vs catch ROI & safety clearances.
+        <div style={{ fontSize: '11px', color: '#64748b', textAlign: 'center' }}>
+          Official INCOIS &amp; MoES format · Satellite SST fronts, compass steer, fuel vs. catch ROI &amp; safety clearances.
         </div>
       </div>
+      </div>{/* End Right Column: Advisory Cards */}
+      </div>{/* End PFZ Split Workspace */}
     </div>
   );
 }

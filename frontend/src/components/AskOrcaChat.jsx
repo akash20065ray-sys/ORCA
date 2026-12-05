@@ -17,16 +17,11 @@ import {
   Waves,
   Wind,
   Thermometer,
-  Globe,
-  Zap,
-  ChevronDown,
-  ChevronUp,
   Copy,
   Check,
   Download,
   Paperclip,
   FileText,
-  MapPin,
   X,
 } from 'lucide-react';
 import { exportChatBriefingPDF } from '../utils/pdfExport';
@@ -249,7 +244,7 @@ export default function AskOrcaChat({
   onClearMapTarget = null,
   shipLocation = null,
 }) {
-  const [isAutoSpeechEnabled, setIsAutoSpeechEnabled] = useState(() => {
+  const [isAutoSpeechEnabled] = useState(() => {
     try {
       return localStorage.getItem(AUTO_SPEECH_STORAGE_KEY) === 'true';
     } catch {
@@ -279,7 +274,7 @@ export default function AskOrcaChat({
     return sessions[0]?.id || 'session-default';
   });
 
-  const { currentLang, setLanguage: setGlobalLang, languages: appLanguages, t } = useLanguage();
+  const { currentLang, t } = useLanguage();
   const [selectedLang, setSelectedLang] = useState('auto');
 
   // Synchronize local selectedLang with global currentLang
@@ -287,12 +282,11 @@ export default function AskOrcaChat({
     if (currentLang && selectedLang !== 'auto' && currentLang !== selectedLang) {
       setSelectedLang(currentLang);
     }
-  }, [currentLang]);
+  }, [currentLang, selectedLang]);
 
   const [inputQuery, setInputQuery] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [loadingStatus, setLoadingStatus] = useState('');
-  const [expandedTraceIds, setExpandedTraceIds] = useState([]);
   const [copiedMsgId, setCopiedMsgId] = useState(null);
 
   // Multimodal File / Image Attachment State
@@ -731,13 +725,6 @@ export default function AskOrcaChat({
     });
   };
 
-  // Toggle Reasoning Trace Accordion
-  const toggleTrace = (msgId) => {
-    setExpandedTraceIds((prev) =>
-      prev.includes(msgId) ? prev.filter((id) => id !== msgId) : [...prev, msgId]
-    );
-  };
-
   // Create New Chat Session
   const createNewSession = () => {
     const newId = `session-${Date.now()}`;
@@ -786,57 +773,8 @@ export default function AskOrcaChat({
     const matchedPort = MARITIME_PORTS.find((p) =>
       p.aliases.some((alias) => lowerQuery.includes(alias))
     );
-
-    // Resolve active reference location: matched port > clicked map target > user's home port > default Kochi
-    const activeLat = matchedPort?.lat ?? selectedMapTarget?.lat ?? shipLocation?.lat ?? 9.9656;
-    const activeLon = matchedPort?.lon ?? selectedMapTarget?.lon ?? shipLocation?.lon ?? 76.2425;
-    const activeName = matchedPort?.name ?? (selectedMapTarget ? `Selected Map Point (${activeLat.toFixed(3)}°N, ${activeLon.toFixed(3)}°E)` : (shipLocation?.name ?? 'Cochin Port (Kochi)'));
-
-    // Immediate Real-Time Map Actions on Query Dispatch (silent background sync)
-    if (onMapAction) {
-      if (matchedPort) {
-        onMapAction({
-          type: 'flyto',
-          focusMap: false,
-          data: { lat: matchedPort.lat, lon: matchedPort.lon, zoom: matchedPort.zoom, title: matchedPort.name },
-        });
-      } else if (selectedMapTarget) {
-        onMapAction({
-          type: 'flyto',
-          focusMap: false,
-          data: { lat: selectedMapTarget.lat, lon: selectedMapTarget.lon, zoom: 10, title: 'Selected Map Coordinates' },
-        });
-      }
-
-      const isPfz = /pfz|fish|fishing|tuna|mackerel|sardine|catch|chlorophyll|hotspot|मछली|टूना|मीन|சூரை|മീൻ|ചൂര|చేపలు|মাছ|માછલી|मासे|ಮೀನು/i.test(query);
-      const isRoute = /route|navigate|navigation|waypoint|from .* to|मार्ग|வழி|റൂട്ട്|మార్గం|পথ|રૂટ/i.test(query);
-      const isNegativeWave = /mat dikhao|nahin dekhna|nahi dekhna|not show|don'?t show/i.test(query);
-
-      if (isRoute) {
-        onMapAction({ type: 'weather', mode: 'none', focusMap: false });
-      } else if (isPfz && (matchedPort || selectedMapTarget)) {
-        onMapAction({ type: 'weather', mode: 'none', focusMap: false });
-        onMapAction({
-          type: 'pfz',
-          focusMap: false,
-          data: {
-            latitude: activeLat,
-            longitude: activeLon,
-            origin_lat: activeLat,
-            origin_lon: activeLon,
-            origin_name: activeName,
-            landing_center: activeName,
-            name: `${activeName} PFZ Region`,
-          }
-        });
-      } else if (/wave|swell|sea state/i.test(query) && !isNegativeWave) {
-        onMapAction({ type: 'weather', mode: 'waves', focusMap: false });
-      } else if (/current|drift/i.test(query)) {
-        onMapAction({ type: 'weather', mode: 'currents', focusMap: false });
-      } else if (/wind|gust|cyclone|squall|monsoon/i.test(query)) {
-        onMapAction({ type: 'weather', mode: 'wind', focusMap: false });
-      }
-    }
+    // Wait for backend intent classification & data.map_action before changing the map
+    // so general Q&A / conceptual questions never hijack map zoom or particle overlays.
 
     const detectedQueryLang = detectScriptLanguage(query);
     const isAutoMode = !selectedLang || selectedLang === 'auto';
@@ -878,9 +816,12 @@ export default function AskOrcaChat({
     setIsLoading(true);
     setLoadingStatus(
       currentAttachment
-        ? `Ingesting & analyzing ${currentAttachment.name} with 8 collaborative maritime agents...`
-        : 'Consulting 8 collaborative agents & INCOIS ocean telemetry...'
+        ? `Analyzing ${currentAttachment.name}...`
+        : 'Thinking...'
     );
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 45000);
 
     try {
       const latToSend = matchedPort
@@ -911,6 +852,7 @@ export default function AskOrcaChat({
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           query,
           session_id: activeSessionId,
@@ -933,77 +875,27 @@ export default function AskOrcaChat({
         ? data.detected_language
         : (detectedQueryLang || (isAutoMode ? 'en' : selectedLang));
 
-      // Real-Time Autonomous Map Synchronization on Intelligence Response (Backend map_action + fallback heuristics):
-      if (onMapAction) {
-        const mapAction = data.map_action || {};
+      // Respect backend intent-driven map_action strictly:
+      // when data.map_action is null (e.g. basic Q&A, greetings, conceptual questions), leave the map untouched.
+      if (onMapAction && data.map_action) {
+        const mapAction = data.map_action;
         const advisories = data.pfz_advisories && data.pfz_advisories.length > 0 ? data.pfz_advisories : null;
         const chosenRoute = data.routes && data.routes.length > 0
           ? (data.routes.find((r) => r.safety_score >= 90) || data.routes[0])
           : null;
 
-        if (data.map_action) {
-          onMapAction({
-            type: 'sync',
-            focusMap: false,
-            data: {
-              fly_to: mapAction.fly_to || null,
-              windy_mode: mapAction.windy_mode,
-              layers: mapAction.layers || {},
-              route: chosenRoute,
-              pfz: advisories ? advisories[0] : null,
-              allZones: advisories,
-            },
-          });
-        } else {
-          const isPfzQuery = data.intent === 'potential_fishing_zone' ||
-            data.intent === 'chlorophyll_sst_correlation' ||
-            /pfz|fish|tuna|mackerel|sardine|catch|chlorophyll|hotspot|मछली|टूना|மீன்|சூரை|മീൻ|ചൂര|చేపలు|মাছ|માછલી|मासे|ಮೀನು/i.test(query);
-
-          const isRouteQuery = data.intent === 'marine_routing' ||
-            /route|navigate|navigation|waypoint|from .* to|मार्ग|வழி|റൂട്ട്|మార్గం|পথ|રૂટ/i.test(query);
-
-          const isWeatherQuery = data.intent === 'ocean_condition_telemetry' ||
-            data.intent === 'weather_inquiry' ||
-            /wave|swell|sea state|wind|gust|लहर|तरंग|मौसम|அலை|வானிலை|തിര|കാലാവസ്ഥ|అలలు|వాతావరణం|ঢেউ|હવામાન|लाटा/i.test(query);
-
-          if (isPfzQuery) {
-            const targetPfz = advisories ? advisories[0] : {
-              latitude: data.target_coordinates?.latitude || activeLat,
-              longitude: data.target_coordinates?.longitude || activeLon,
-              origin_lat: activeLat,
-              origin_lon: activeLon,
-              origin_name: activeName,
-              name: `${data.target_location || activeName} PFZ Hotspot`,
-              landing_center: data.target_location || activeName,
-              species: 'Yellowfin Tuna, Mackerel, Sardine',
-              confidence: '92%'
-            };
-            onMapAction({
-              type: 'sync',
-              focusMap: false,
-              data: { windy_mode: 'none', pfz: targetPfz, allZones: advisories || [targetPfz], fly_to: { lat: targetPfz.latitude, lon: targetPfz.longitude, zoom: 10, title: targetPfz.name } }
-            });
-          } else if (isRouteQuery && chosenRoute) {
-            onMapAction({ type: 'sync', focusMap: false, data: { windy_mode: 'none', route: chosenRoute } });
-          } else if (isWeatherQuery && data.target_coordinates?.latitude && data.target_coordinates?.longitude) {
-            onMapAction({
-              type: 'sync',
-              focusMap: false,
-              data: {
-                windy_mode: /wind|gust/i.test(query) ? 'wind' : 'waves',
-                fly_to: { lat: data.target_coordinates.latitude, lon: data.target_coordinates.longitude, zoom: 10, title: data.target_location || 'Weather Telemetry Target' }
-              }
-            });
-          } else if (data.target_coordinates?.latitude && data.target_coordinates?.longitude && data.intent !== 'greeting' && data.intent !== 'out_of_domain') {
-            onMapAction({
-              type: 'sync',
-              focusMap: false,
-              data: {
-                fly_to: { lat: data.target_coordinates.latitude, lon: data.target_coordinates.longitude, zoom: 10, title: data.target_location || 'ORCA Intelligence Target' }
-              }
-            });
-          }
-        }
+        onMapAction({
+          type: 'sync',
+          focusMap: false,
+          data: {
+            fly_to: mapAction.fly_to || null,
+            windy_mode: mapAction.windy_mode,
+            layers: mapAction.layers || {},
+            route: chosenRoute,
+            pfz: advisories ? advisories[0] : null,
+            allZones: advisories,
+          },
+        });
       }
 
       const orcaMsgId = makeUniqueId('orca');
@@ -1053,10 +945,13 @@ export default function AskOrcaChat({
         }, 250);
       }
     } catch (err) {
+      const errDetail = err.name === 'AbortError'
+        ? 'Request timed out after 45s. Please try again.'
+        : `Unable to fetch marine intelligence: ${err.message}. Please check server connection.`;
       const errMsg = {
         id: makeUniqueId('err'),
         sender: 'orca',
-        text: `Unable to fetch marine intelligence: ${err.message}. Please check server connection.`,
+        text: errDetail,
         timestamp: timeString,
         language: 'en',
       };
@@ -1072,13 +967,15 @@ export default function AskOrcaChat({
         })
       );
     } finally {
+      clearTimeout(timeoutId);
       setIsLoading(false);
       setLoadingStatus('');
     }
   };
 
   const handleKeyDown = (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.nativeEvent?.isComposing) return;
+    if ((e.key === 'Enter' || e.code === 'NumpadEnter') && !e.shiftKey) {
       e.preventDefault();
       handleSend();
     }
@@ -1268,85 +1165,24 @@ export default function AskOrcaChat({
                 <h3 className="chat-heading">
                   {currentSession?.title || 'ORCA AI Marine Copilot'}
                 </h3>
-                <span className="chat-sub">8 Collaborative Specialized Maritime Agents</span>
+                <span className="chat-sub">Autonomous Ocean Intelligence Copilot</span>
               </div>
             </div>
           ) : (
-            <div className="dock-status-pill">
-              <span className="status-live-dot" />
-              <span className="dock-status-text">8 Maritime Agents Active</span>
+            <div className="dock-copilot-title">
+              <Bot size={16} className="icon-orca-ai" />
+              <span>ORCA Copilot</span>
             </div>
           )}
 
           <div className="chat-top-actions">
-            {/* Language Selector */}
-            <div className="chat-lang-pill-wrap" title={t('selectLanguage', 'Select response & voice language (Auto Detect enabled by default)')}>
-              <Globe size={13} className="lang-globe-icon" />
-              <select
-                id="orca-chat-lang-select"
-                className="chat-lang-select"
-                value={selectedLang}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setSelectedLang(val);
-                  if (val !== 'auto') {
-                    setGlobalLang(val);
-                  }
-                }}
-              >
-                <option value="auto">🌐 Auto Detect (Multi-Language)</option>
-                {appLanguages.filter((l) => l.code !== 'auto').map((lang) => (
-                  <option key={lang.code} value={lang.code}>
-                    {lang.flag || '🌐'} {lang.native} ({lang.label})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* 1-Click Voice Auto-Speech Toggle */}
-            <button
-              type="button"
-              className={`btn-speech-toggle ${isAutoSpeechEnabled ? 'active' : ''}`}
-              onClick={() => {
-                const next = !isAutoSpeechEnabled;
-                setIsAutoSpeechEnabled(next);
-                try {
-                  localStorage.setItem(AUTO_SPEECH_STORAGE_KEY, String(next));
-                } catch (_) { }
-                if (!next) {
-                  if (window.speechSynthesis) {
-                    window.speechSynthesis.cancel();
-                  }
-                  if (speechKeepaliveRef.current) {
-                    clearInterval(speechKeepaliveRef.current);
-                    speechKeepaliveRef.current = null;
-                  }
-                  setSpeakingMsgId(null);
-                } else {
-                  // Instant audio feedback: read aloud the latest assistant message if available
-                  const currentSess = sessions.find((s) => s.id === activeSessionId);
-                  const lastAssistantMsg = currentSess?.messages?.filter((m) => m.sender === 'orca').slice(-1)[0];
-                  if (lastAssistantMsg) {
-                    setTimeout(() => {
-                      toggleSpeech(lastAssistantMsg.id, lastAssistantMsg.text, lastAssistantMsg.language);
-                    }, 150);
-                  }
-                }
-              }}
-              title={isAutoSpeechEnabled ? 'Voice Auto-Speech is ON (Click to mute)' : 'Voice Auto-Speech is OFF (Click to turn ON)'}
-            >
-              {isAutoSpeechEnabled ? <Volume2 size={13} className="voice-speaking-pulse" /> : <VolumeX size={13} />}
-              <span>{isAutoSpeechEnabled ? 'Voice ON' : 'Voice OFF'}</span>
-            </button>
-
             {messages.length > 0 && (
               <>
                 <button
                   type="button"
-                  className="btn-chat-reset"
+                  className="btn-chat-reset btn-chat-pdf"
                   onClick={handleDownloadPDF}
                   title="Download complete conversation as official PDF"
-                  style={{ background: '#0284c7', color: '#ffffff', borderColor: '#0284c7' }}
                 >
                   <Download size={13} />
                   <span>PDF</span>
@@ -1372,69 +1208,40 @@ export default function AskOrcaChat({
         {/* Messages Scroll Area */}
         <div className="chat-scroll-area">
           {messages.length === 0 ? (
-            <div className="chat-empty-interactive" style={{ maxWidth: '680px', margin: '0 auto', padding: '40px 16px' }}>
-              <div className="empty-copilot-badge" style={{ background: 'transparent', border: 'none', boxShadow: 'none' }}>
-                <div className="empty-ai-icon-wrap" style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '16px', width: '52px', height: '52px', color: '#0284c7' }}>
-                  <Bot size={26} className="empty-sparkle-icon" />
+            <div className="chat-empty-interactive">
+              <div className="empty-copilot-badge">
+                <div className="empty-ai-icon-wrap">
+                  <Bot size={24} className="empty-sparkle-icon" />
                 </div>
-                <h4 className="empty-title" style={{ fontSize: '1.35rem', fontWeight: '700', color: '#0f172a', marginTop: '14px' }}>
-                  {((selectedLang && selectedLang !== 'auto' ? selectedLang : currentLang) === 'mr') ? 'ORCA सागरी गुप्तवार्ता सहाय्यक' : ((selectedLang && selectedLang !== 'auto' ? selectedLang : currentLang) === 'hi') ? 'ORCA स्वायत्त समुद्री एआई सहायक' : 'What can I help you navigate today?'}
+                <h4 className="empty-title">
+                  {((selectedLang && selectedLang !== 'auto' ? selectedLang : currentLang) === 'mr') ? 'ORCA सागरी सहाय्यक' : ((selectedLang && selectedLang !== 'auto' ? selectedLang : currentLang) === 'hi') ? 'ORCA समुद्री एआई सहायक' : 'What can I help you navigate today?'}
                 </h4>
-                <p className="empty-desc" style={{ color: '#64748b', fontSize: '0.9rem', maxWidth: '520px', margin: '6px auto 22px auto' }}>
+                <p className="empty-desc">
                   {((selectedLang && selectedLang !== 'auto' ? selectedLang : currentLang) === 'mr')
                     ? 'लाटा, हवामान, संभाव्य मासेमारी क्षेत्र (PFZ), बंदर धोक्याचे संकेत आणि सागरी सुरक्षेबद्दल कोणताही प्रश्न विचारा.'
                     : ((selectedLang && selectedLang !== 'auto' ? selectedLang : currentLang) === 'hi')
                       ? 'लहरें, मौसम, संभावित मत्स्य क्षेत्र (PFZ), बंदरगाह चेतावनी संकेत और समुद्री सुरक्षा पर कोई भी प्रश्न पूछें।'
                       : 'Ask any maritime weather, PFZ hotspot, vessel routing, ocean science, or port safety question in English or regional languages.'}
                 </p>
-
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px', width: '100%', textAlign: 'left' }}>
-                  {[
-                    { title: 'Sea Safety Check', prompt: 'Is it safe for artisanal boats to sail off Kochi today?' },
-                    { title: 'Optimal Sea Route', prompt: 'Plan the safest sea route from Mumbai to Goa with fuel estimate' },
-                    { title: 'Fishing Zones (PFZ)', prompt: 'Show live Chlorophyll & SST tuna PFZ zones near Chennai' },
-                    { title: 'Regional Voice Query', prompt: 'कोच्चि में आज समुद्र की लहरें और मौसम कैसा है?' },
-                  ].map((chip) => (
-                    <button
-                      key={chip.title}
-                      type="button"
-                      onClick={() => handleSend(chip.prompt)}
-                      style={{
-                        background: '#ffffff',
-                        border: '1px solid #e2e8f0',
-                        borderRadius: '12px',
-                        padding: '12px 14px',
-                        textAlign: 'left',
-                        cursor: 'pointer',
-                        transition: 'all 0.15s ease',
-                        boxShadow: '0 1px 2px rgba(15, 23, 42, 0.04)',
-                      }}
-                    >
-                      <div style={{ fontSize: '12px', fontWeight: '700', color: '#0284c7', marginBottom: '3px' }}>{chip.title}</div>
-                      <div style={{ fontSize: '12.5px', color: '#334155', lineHeight: '1.35' }}>{chip.prompt}</div>
-                    </button>
-                  ))}
-                </div>
               </div>
             </div>
           ) : (
             <div className="messages-list">
               {messages.map((msg) => {
                 const isUser = msg.sender === 'user';
-                const hasTrace = msg.execution_trace && msg.execution_trace.length > 0;
-                const isTraceExpanded = expandedTraceIds.includes(msg.id);
 
                 return (
                   <div key={msg.id} className={`chat-message-row ${isUser ? 'user-row' : 'orca-row'}`}>
-                    <div className={`message-avatar ${isUser ? 'user' : 'orca'}`}>
-                      {isUser ? <User size={16} /> : <Bot size={16} />}
-                    </div>
+                    {!isUser && (
+                      <div className="message-avatar orca">
+                        <Bot size={15} />
+                      </div>
+                    )}
 
                     <div className={`message-bubble ${isUser ? 'user-bubble' : 'orca-bubble'}`}>
-                      <div className="bubble-header">
-                        <span className="bubble-sender">{isUser ? 'Captain' : 'ORCA AI Copilot'}</span>
-                        <span className="bubble-time">{msg.timestamp}</span>
-                        {!isUser && (
+                      {!isUser && (
+                        <div className="bubble-header">
+                          <span className="bubble-sender">ORCA</span>
                           <div className="bubble-header-tools">
                             <button
                               type="button"
@@ -1457,8 +1264,8 @@ export default function AskOrcaChat({
                               )}
                             </button>
                           </div>
-                        )}
-                      </div>
+                        </div>
+                      )}
 
                       <div className="bubble-content">
                         {isUser && msg.attachment && (
@@ -1491,77 +1298,6 @@ export default function AskOrcaChat({
                         <div className="formatted-msg-body">
                           {renderFormattedMarkdown(msg.text)}
                         </div>
-
-                        {/* Multi-Agent Reasoning Trace Accordion ("Thinking Chain") */}
-                        {hasTrace && (
-                          <div className="agent-trace-accordion">
-                            <button
-                              type="button"
-                              className="trace-toggle-bar"
-                              onClick={() => toggleTrace(msg.id)}
-                            >
-                              <div className="trace-bar-left">
-                                <Zap size={14} className="trace-zap-icon" />
-                                <span className="trace-label">Collaborative Multi-Agent Trace</span>
-                                <span className="trace-badge">{msg.execution_trace.length} Agents</span>
-                                {msg.grounding_audit && (
-                                  <span
-                                    className="trace-badge"
-                                    style={{
-                                      background: msg.grounding_audit.grounding_score_pct >= 95 ? '#ecfdf5' : '#fffbeb',
-                                      color: msg.grounding_audit.grounding_score_pct >= 95 ? '#047857' : '#b45309',
-                                      border: msg.grounding_audit.grounding_score_pct >= 95 ? '1px solid #a7f3d0' : '1px solid #fde68a',
-                                    }}
-                                    title={`Deterministic Grounding Audit Hash: ${msg.grounding_audit.audit_hash}`}
-                                  >
-                                    Verified {msg.grounding_audit.grounding_score_pct}%
-                                  </span>
-                                )}
-                              </div>
-                              <div className="trace-bar-right">
-                                <span className="trace-total-ms">
-                                  {Math.round(
-                                    msg.execution_trace.reduce((acc, s) => acc + (s.duration_ms || 0), 0)
-                                  )}{' '}
-                                  ms
-                                </span>
-                                {isTraceExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                              </div>
-                            </button>
-
-                            {isTraceExpanded && (
-                              <div className="trace-steps-list">
-                                {msg.execution_trace.map((step, sIdx) => (
-                                  <div key={sIdx} className="trace-step-item">
-                                    <div className="trace-timeline-col">
-                                      <span className="trace-dot" />
-                                      {sIdx < msg.execution_trace.length - 1 && <span className="trace-line" />}
-                                    </div>
-                                    <div className="trace-card-content">
-                                      <div className="trace-card-header">
-                                        <span className="trace-agent-title">{step.agent_title || step.agent_name}</span>
-                                        <div className="trace-meta-pills">
-                                          <span className="trace-duration-tag">{step.duration_ms} ms</span>
-                                          <span className="trace-status-tag">🟢 {step.status}</span>
-                                        </div>
-                                      </div>
-                                      <p className="trace-summary-txt">{step.summary}</p>
-                                      {step.output_preview && Object.keys(step.output_preview).length > 0 && (
-                                        <div className="trace-preview-pills">
-                                          {Object.entries(step.output_preview).map(([k, v]) => (
-                                            <span key={k} className="trace-micro-pill">
-                                              <strong>{k}:</strong> {typeof v === 'object' ? JSON.stringify(v) : String(v)}
-                                            </span>
-                                          ))}
-                                        </div>
-                                      )}
-                                    </div>
-                                  </div>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        )}
 
                         {/* Interactive Visual Telemetry & Safety Charts: Render ONLY when explicitly evaluating safety/risk */}
                         {msg.risk && (msg.intent === 'safety_assessment' || msg.intent === 'sea_safety_assessment' || msg.intent === 'risk_inquiry' || (msg.query && /risk|gauge|safety score|is it safe|खतरा|सुरक्षित|பாதுகாப்பு|അപകടം/i.test(msg.query))) && (
@@ -1645,30 +1381,13 @@ export default function AskOrcaChat({
                         )}
 
                         {/* Quick Interactive Map Actions Connected to Live Map */}
-                        {(msg.routes || msg.pfz || msg.telemetry || msg.matchedPort || (msg.target_coordinates?.latitude && msg.target_coordinates?.longitude)) && (
+                        {((msg.pfz && msg.pfz.length > 0 && (msg.intent === 'potential_fishing_zone' || msg.intent === 'chlorophyll_sst_correlation' || /pfz|fish|tuna|mackerel|sardine|catch|मछली|மீன்|ചൂര/i.test(msg.query || ''))) ||
+                          (msg.routes && msg.routes.length > 0 && (msg.intent === 'marine_routing' || /route|navigate|मार्ग|வழி|റൂട്ട്/i.test(msg.query || ''))) ||
+                          (msg.telemetry && (msg.intent === 'ocean_condition_telemetry' || msg.intent === 'weather_inquiry' || /wave|swell|wind|weather|मौसम|வானிலை|കാലാവസ്ഥ/i.test(msg.query || ''))) ||
+                          msg.matchedPort ||
+                          msg.intent === 'geofencing_and_restricted_zones' ||
+                          msg.intent === 'lightning_and_cyclone_alerts') && (
                           <div className="msg-interactive-actions">
-                            {msg.target_coordinates && msg.target_coordinates.latitude && msg.target_coordinates.longitude && (
-                              <button
-                                type="button"
-                                className="btn-action-pill"
-                                style={{ background: '#f0f9ff', borderColor: '#38bdf8', color: '#0284c7', fontWeight: 600 }}
-                                onClick={() =>
-                                  onMapAction?.({
-                                    type: 'flyto',
-                                    data: {
-                                      lat: msg.target_coordinates.latitude,
-                                      lon: msg.target_coordinates.longitude,
-                                      zoom: 11,
-                                      title: msg.target_location || 'ORCA Intelligence Target',
-                                    },
-                                  })
-                                }
-                                title="Fly to exact nautical coordinates on real-time Leaflet map"
-                              >
-                                <MapPin size={13} />
-                                <span>📍 Radar Map Lock ({Number(msg.target_coordinates.latitude).toFixed(3)}°N, {Number(msg.target_coordinates.longitude).toFixed(3)}°E)</span>
-                              </button>
-                            )}
                             {msg.pfz && msg.pfz.length > 0 && (msg.intent === 'potential_fishing_zone' || msg.intent === 'chlorophyll_sst_correlation' || /pfz|fish|tuna|mackerel|sardine|catch|मछली|மீன்|ചൂര/i.test(msg.query || '')) && (
                               <button
                                 type="button"
@@ -1887,20 +1606,6 @@ export default function AskOrcaChat({
             >
               🐟 {t('chipPFZ', 'PFZ Hotspots')}
             </button>
-            <button
-              type="button"
-              className="quick-chip-pill"
-              onClick={() => {
-                if (onMapAction) {
-                  onMapAction({ type: 'toggle_layers' });
-                }
-                const currentActiveLang = (selectedLang && selectedLang !== 'auto') ? selectedLang : (currentLang || 'en');
-                handleSend(getChipQuery('layers', currentActiveLang));
-              }}
-              title="Toggle active marine GIS map layers, bathymetry & buoys"
-            >
-              🗺️ {t('chipLayers', 'Map Layers')}
-            </button>
           </div>
 
           {/* Map Selection Context Beacon Bar */}
@@ -1982,60 +1687,31 @@ export default function AskOrcaChat({
             </div>
           )}
 
-          {/* Active Listening / Transcribing Voice Visualizer Ribbon */}
+          {/* Calm Inline ChatGPT-Style Voice Visualizer */}
           {(isListening || isTranscribing) && (
-            <div
-              className="voice-visualizer-bar"
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                padding: '6px 14px',
-                marginBottom: '8px',
-                background: isTranscribing
-                  ? 'linear-gradient(90deg, rgba(2, 132, 199, 0.10), rgba(14, 165, 233, 0.12))'
-                  : 'linear-gradient(90deg, rgba(239, 68, 68, 0.12), rgba(249, 115, 22, 0.12))',
-                border: isTranscribing
-                  ? '1.5px solid rgba(2, 132, 199, 0.35)'
-                  : '1.5px solid rgba(239, 68, 68, 0.4)',
-                borderRadius: '8px',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <div className="soundwave-anim">
-                  <span className="bar" style={{ background: isTranscribing ? '#0284c7' : '#ef4444' }} />
-                  <span className="bar" style={{ background: isTranscribing ? '#0ea5e9' : '#f97316' }} />
-                  <span className="bar" style={{ background: isTranscribing ? '#0284c7' : '#ef4444' }} />
-                  <span className="bar" style={{ background: isTranscribing ? '#0ea5e9' : '#f97316' }} />
-                  <span className="bar" style={{ background: isTranscribing ? '#0284c7' : '#ef4444' }} />
+            <div className="voice-visualizer-bar">
+              <div className="voice-visualizer-left">
+                <div className="soundwave-anim calm-eq">
+                  <span className="bar" />
+                  <span className="bar" />
+                  <span className="bar" />
+                  <span className="bar" />
+                  <span className="bar" />
                 </div>
-                <span className="listening-label" style={{ color: isTranscribing ? '#0369a1' : '#b91c1c', fontWeight: 700, fontSize: '0.84rem' }}>
+                <span className="listening-label">
                   {isTranscribing
-                    ? 'Transcribing speech in native script...'
-                    : `🎙️ ${t('chatListening', 'Listening... speak in any language, click Stop when done')} (${VERNACULAR_LANGUAGES.find((l) => l.code === selectedLang)?.native || selectedLang.toUpperCase()})`}
+                    ? 'Transcribing voice...'
+                    : t('chatListening', 'Listening... speak in any language')}
                 </span>
               </div>
               {isListening && (
                 <button
                   type="button"
+                  className="voice-stop-pill"
                   onClick={toggleListening}
-                  style={{
-                    background: '#ef4444',
-                    color: '#ffffff',
-                    border: 'none',
-                    borderRadius: '6px',
-                    padding: '3px 10px',
-                    fontSize: '0.74rem',
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '4px',
-                  }}
-                  title="Stop & transcribe"
+                  title="Stop listening"
                 >
-                  <span>Stop &amp; Convert</span>
-                  <X size={12} />
+                  <span>Stop</span>
                 </button>
               )}
             </div>

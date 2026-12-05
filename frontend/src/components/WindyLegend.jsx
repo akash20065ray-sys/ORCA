@@ -24,15 +24,15 @@ export default function WindyLegend({ activeMode, hoverTelemetry }) {
     activeUnit = unitWave;
   } else if (activeMode === 'sst') {
     ramp = SST_COLOR_RAMP;
-    title = 'SEA SURFACE TEMPERATURE (THERMAL)';
+    title = 'SST (THERMAL)';
     activeUnit = unitSst;
   } else if (activeMode === 'chlorophyll') {
     ramp = CHL_COLOR_RAMP;
-    title = 'CHLOROPHYLL-A BIOMASS (ISRO OCM)';
+    title = 'CHLOROPHYLL-A';
     activeUnit = 'mg/m³';
   } else if (activeMode === 'currents') {
     ramp = CURRENT_COLOR_RAMP;
-    title = 'SURFACE OCEAN CURRENT';
+    title = 'OCEAN CURRENT';
     activeUnit = unitWind;
   }
 
@@ -95,20 +95,22 @@ export default function WindyLegend({ activeMode, hoverTelemetry }) {
         {hoverTelemetry && (
           <div className="legend-telemetry-readout">
             <span className="telemetry-coord">
-              Latitude: {hoverTelemetry.lat.toFixed(4)}°, Longitude: {hoverTelemetry.lon.toFixed(4)}°:
+              {hoverTelemetry.lat.toFixed(2)}°N · {hoverTelemetry.lon.toFixed(2)}°E
             </span>
-            {hoverTelemetry.isLand && activeMode !== 'wind' ? (
-              <span className="telemetry-val land" style={{ color: '#94a3b8' }}>Landmass (No Marine Data)</span>
-            ) : (
-              <>
-                <span className="telemetry-val">
-                  {formatValue(hoverTelemetry.value)} {activeUnit}
-                </span>
-                {activeMode === 'wind' && (
-                  <span className="telemetry-dir">({hoverTelemetry.windDir}°)</span>
-                )}
-              </>
-            )}
+            <span className="telemetry-val-group">
+              {hoverTelemetry.isLand && activeMode !== 'wind' ? (
+                <span className="telemetry-val land" style={{ color: '#94a3b8' }}>Landmass</span>
+              ) : (
+                <>
+                  <span className="telemetry-val">
+                    {formatValue(hoverTelemetry.value)} {activeUnit}
+                  </span>
+                  {activeMode === 'wind' && hoverTelemetry.windDir != null && (
+                    <span className="telemetry-dir"> ({hoverTelemetry.windDir}°)</span>
+                  )}
+                </>
+              )}
+            </span>
           </div>
         )}
       </div>

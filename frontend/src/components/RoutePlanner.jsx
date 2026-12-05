@@ -10,45 +10,18 @@ import {
   X,
   AlertOctagon,
   Radio,
-  PhoneCall,
-  Ship,
   Anchor,
   ShieldAlert,
   Copy,
   Check,
-  AlertTriangle,
-  Send,
-  LifeBuoy
+  LifeBuoy,
+  Plus
 } from 'lucide-react';
-import { exportRoutePlanPDF } from '../utils/pdfExport';
+import { exportRoutePlanPDF, exportSOSReceiptPDF } from '../utils/pdfExport';
 import { useLanguage } from '../context/LanguageContext';
+import { ALL_COASTAL_HUBS } from '../data/ports';
 
-const POPULAR_PORTS = [
-  { id: 'kochi', name: 'Cochin Port (Kochi)', state: 'Kerala', lat: 9.9656, lon: 76.2425 },
-  { id: 'mumbai', name: 'Jawaharlal Nehru Port (Mumbai)', state: 'Maharashtra', lat: 18.9483, lon: 72.9515 },
-  { id: 'colombo', name: 'Port of Colombo (Sri Lanka)', state: 'Western Province', lat: 6.9497, lon: 79.8433 },
-  { id: 'mangalore', name: 'New Mangalore Port', state: 'Karnataka', lat: 12.9234, lon: 74.8156 },
-  { id: 'goa', name: 'Mormugao Port (Goa)', state: 'Goa', lat: 15.4167, lon: 73.8000 },
-  { id: 'tuticorin', name: 'V.O. Chidambaranar Port (Tuticorin)', state: 'Tamil Nadu', lat: 8.7642, lon: 78.1348 },
-  { id: 'chennai', name: 'Chennai Port (Kasimedu)', state: 'Tamil Nadu', lat: 13.0827, lon: 80.2707 },
-  { id: 'vizag', name: 'Visakhapatnam Port', state: 'Andhra Pradesh', lat: 17.6868, lon: 83.2185 },
-  { id: 'veraval', name: 'Veraval Fishing Port', state: 'Gujarat', lat: 20.9000, lon: 70.3667 },
-  { id: 'paradip', name: 'Paradip Port', state: 'Odisha', lat: 20.2644, lon: 86.6698 },
-  { id: 'minicoy', name: 'Minicoy Port (Lakshadweep)', state: 'Lakshadweep', lat: 8.2833, lon: 73.0500 },
-  { id: 'kandla', name: 'Deendayal Port (Kandla)', state: 'Gujarat', lat: 23.0033, lon: 70.2185 },
-  { id: 'portblair', name: 'Port Blair Harbour (Andaman)', state: 'Andaman & Nicobar', lat: 11.6667, lon: 92.7333 },
-  { id: 'beypore', name: 'Beypore Port (Kozhikode)', state: 'Kerala', lat: 11.1633, lon: 75.8083 },
-  { id: 'vizhinjam', name: 'Vizhinjam International Seaport', state: 'Kerala', lat: 8.3750, lon: 76.9900 },
-  { id: 'munambam', name: 'Munambam Fishing Harbour', state: 'Kerala', lat: 10.1833, lon: 76.1750 },
-  { id: 'kollam', name: 'Kollam / Neendakara Harbour', state: 'Kerala', lat: 8.9400, lon: 76.5367 },
-  { id: 'alappuzha', name: 'Alappuzha Offshore Anchorage', state: 'Kerala', lat: 9.4900, lon: 76.3200 },
-  { id: 'kavaratti', name: 'Kavaratti Island Jetty', state: 'Lakshadweep', lat: 10.5667, lon: 72.6333 },
-  { id: 'okha', name: 'Okha Port (Gujarat)', state: 'Gujarat', lat: 22.4667, lon: 69.0667 },
-  { id: 'porbandar', name: 'Porbandar Port', state: 'Gujarat', lat: 21.6400, lon: 69.6000 },
-  { id: 'kakinada', name: 'Kakinada Deep Water Port', state: 'Andhra Pradesh', lat: 16.9800, lon: 82.2800 },
-  { id: 'haldia', name: 'Haldia Dock Complex', state: 'West Bengal', lat: 22.0253, lon: 88.0583 },
-  { id: 'male', name: 'Malé Commercial Harbour (Maldives)', state: 'Kaafu Atoll', lat: 4.1755, lon: 73.5093 },
-];
+const POPULAR_PORTS = ALL_COASTAL_HUBS;
 
 const findNearestPortName = (lat, lon) => {
   let nearest = null;
@@ -85,6 +58,7 @@ export default function RoutePlanner({
 
   const [showOriginDropdown, setShowOriginDropdown] = useState(false);
   const [showDestDropdown, setShowDestDropdown] = useState(false);
+  const [stops, setStops] = useState([]); // Intermediate stops: { id, query, lat, lon, name, showDropdown }
   const [downloadToast, setDownloadToast] = useState(null);
 
   const [cruisingSpeed, setCruisingSpeed] = useState(12.0);
@@ -109,21 +83,27 @@ export default function RoutePlanner({
   const lastPickedTimestampRef = useRef(null);
   const lastDraggedTimestampRef = useRef(null);
 
-  // Filter Port Suggestions
+  // Filter Port Suggestions across Commercial Seaports & Fishing Harbours
   const originSuggestions = useMemo(() => {
-    if (!originQuery) return POPULAR_PORTS.slice(0, 7);
+    if (!originQuery) return POPULAR_PORTS.slice(0, 10);
     const q = originQuery.toLowerCase().trim();
     return POPULAR_PORTS.filter(
-      (p) => p.name.toLowerCase().includes(q) || p.state.toLowerCase().includes(q)
-    ).slice(0, 7);
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        p.state.toLowerCase().includes(q) ||
+        (p.category && p.category.toLowerCase().includes(q))
+    ).slice(0, 12);
   }, [originQuery]);
 
   const destSuggestions = useMemo(() => {
-    if (!destQuery) return POPULAR_PORTS.slice(0, 7);
+    if (!destQuery) return POPULAR_PORTS.slice(0, 10);
     const q = destQuery.toLowerCase().trim();
     return POPULAR_PORTS.filter(
-      (p) => p.name.toLowerCase().includes(q) || p.state.toLowerCase().includes(q)
-    ).slice(0, 7);
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        p.state.toLowerCase().includes(q) ||
+        (p.category && p.category.toLowerCase().includes(q))
+    ).slice(0, 12);
   }, [destQuery]);
 
   // Synchronize endpoints with MapStage parent
@@ -146,13 +126,16 @@ export default function RoutePlanner({
     setTimeout(() => setDownloadToast(null), 2800);
   };
 
-  // Route calculation execution
+  // Route calculation execution (supports Departure -> optional Stops -> Destination)
   const executeRouteCalculation = useCallback(
-    async (origObj = originCoords, destObj = destCoords) => {
+    async (origObj = originCoords, destObj = destCoords, stopsList = stops) => {
       setIsOptimizing(true);
 
       const origStr = `${origObj.lat}, ${origObj.lon}`;
       const destStr = `${destObj.lat}, ${destObj.lon}`;
+      const validStops = (stopsList || [])
+        .filter((s) => s && s.lat != null && s.lon != null && !isNaN(s.lat) && !isNaN(s.lon))
+        .map((s) => `${s.lat}, ${s.lon}`);
 
       try {
         const res = await fetch('/api/routes/analyze', {
@@ -161,6 +144,7 @@ export default function RoutePlanner({
           body: JSON.stringify({
             origin: origStr,
             destination: destStr,
+            stops: validStops,
             vessel_speed_knots: cruisingSpeed,
             vessel_draft_meters: vesselDraft,
           }),
@@ -181,7 +165,7 @@ export default function RoutePlanner({
         setIsOptimizing(false);
       }
     },
-    [originCoords, destCoords, cruisingSpeed, vesselDraft, onFocusRoute]
+    [originCoords, destCoords, stops, cruisingSpeed, vesselDraft, onFocusRoute]
   );
 
   // Initial calculation on component mount
@@ -204,17 +188,27 @@ export default function RoutePlanner({
       setOriginQuery(label);
       setOriginCoords(newOrig);
       setShowOriginDropdown(false);
-      executeRouteCalculation(newOrig, destCoords);
+      executeRouteCalculation(newOrig, destCoords, stops);
       triggerToast(`📍 Departure set: ${label}`);
     } else if (target === 'destination') {
       const newDest = { lat, lon, name: label };
       setDestQuery(label);
       setDestCoords(newDest);
       setShowDestDropdown(false);
-      executeRouteCalculation(originCoords, newDest);
+      executeRouteCalculation(originCoords, newDest, stops);
       triggerToast(`🎯 Destination set: ${label}`);
+    } else if (typeof target === 'string' && target.startsWith('stop-')) {
+      const stopIdx = parseInt(target.replace('stop-', ''), 10);
+      if (!isNaN(stopIdx)) {
+        const nextStops = stops.map((s, idx) =>
+          idx === stopIdx ? { ...s, query: label, name: label, lat, lon, showDropdown: false } : s
+        );
+        setStops(nextStops);
+        executeRouteCalculation(originCoords, destCoords, nextStops);
+        triggerToast(`⚓ Stop ${stopIdx + 1} set: ${label}`);
+      }
     }
-  }, [pickedMapLocation, destCoords, originCoords, executeRouteCalculation]);
+  }, [pickedMapLocation, destCoords, originCoords, stops, executeRouteCalculation]);
 
   // Handle draggable endpoint pin movements from MapStage
   useEffect(() => {
@@ -229,16 +223,26 @@ export default function RoutePlanner({
       const newOrig = { lat, lon, name: label };
       setOriginQuery(label);
       setOriginCoords(newOrig);
-      executeRouteCalculation(newOrig, destCoords);
+      executeRouteCalculation(newOrig, destCoords, stops);
       triggerToast(`📍 Departure adjusted: ${lat.toFixed(4)}°N, ${lon.toFixed(4)}°E`);
     } else if (endpoint === 'destination') {
       const newDest = { lat, lon, name: label };
       setDestQuery(label);
       setDestCoords(newDest);
-      executeRouteCalculation(originCoords, newDest);
+      executeRouteCalculation(originCoords, newDest, stops);
       triggerToast(`🎯 Destination adjusted: ${lat.toFixed(4)}°N, ${lon.toFixed(4)}°E`);
+    } else if (typeof endpoint === 'string' && endpoint.startsWith('stop-')) {
+      const stopIdx = parseInt(endpoint.replace('stop-', ''), 10);
+      if (!isNaN(stopIdx)) {
+        const nextStops = stops.map((s, idx) =>
+          idx === stopIdx ? { ...s, query: label, name: label, lat, lon, showDropdown: false } : s
+        );
+        setStops(nextStops);
+        executeRouteCalculation(originCoords, destCoords, nextStops);
+        triggerToast(`⚓ Stop ${stopIdx + 1} adjusted: ${lat.toFixed(4)}°N, ${lon.toFixed(4)}°E`);
+      }
     }
-  }, [draggedEndpoint, destCoords, originCoords, executeRouteCalculation]);
+  }, [draggedEndpoint, destCoords, originCoords, stops, executeRouteCalculation]);
 
   // Live GPS Detector (Sets Departure to user's real hardware location)
   const handleDetectGPS = () => {
@@ -266,19 +270,93 @@ export default function RoutePlanner({
     }
   };
 
-  // Reverse / Swap Route (Google Maps style)
+  // Reverse / Swap Route (Google Maps style, including intermediate stops)
   const handleSwapEndpoints = () => {
     const tempQuery = originQuery;
     const tempCoords = originCoords;
+    const reversedStops = [...stops].reverse();
 
     setOriginQuery(destQuery);
     setOriginCoords(destCoords);
 
     setDestQuery(tempQuery);
     setDestCoords(tempCoords);
+    setStops(reversedStops);
 
-    executeRouteCalculation(destCoords, tempCoords);
-    triggerToast('⇅ Route reversed: Departure & Destination swapped');
+    executeRouteCalculation(destCoords, tempCoords, reversedStops);
+    triggerToast('⇅ Route reversed: Departure, stops & Destination swapped');
+  };
+
+  // Multi-Stop Handlers
+  const handleAddStop = () => {
+    if (stops.length >= 6) {
+      triggerToast('Maximum 6 intermediate stops per voyage');
+      return;
+    }
+    const newStop = {
+      id: `stop-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      query: '',
+      name: '',
+      lat: null,
+      lon: null,
+      showDropdown: true,
+    };
+    setStops((prev) => [...prev, newStop]);
+  };
+
+  const handleRemoveStop = (idx) => {
+    const nextStops = stops.filter((_, i) => i !== idx);
+    setStops(nextStops);
+    executeRouteCalculation(originCoords, destCoords, nextStops);
+  };
+
+  const handleSelectStopPort = (idx, port) => {
+    const nextStops = stops.map((s, i) =>
+      i === idx
+        ? { ...s, query: port.name, name: port.name, lat: port.lat, lon: port.lon, showDropdown: false }
+        : s
+    );
+    setStops(nextStops);
+    executeRouteCalculation(originCoords, destCoords, nextStops);
+  };
+
+  const handleStopBlur = (idx) => {
+    setTimeout(() => {
+      setStops((prev) =>
+        prev.map((s, i) => {
+          if (i !== idx) return s;
+          const updated = { ...s, showDropdown: false };
+          const coordMatch = (s.query || '').match(/([+-]?\d+(?:\.\d+)?)\s*[,/ ]+\s*([+-]?\d+(?:\.\d+)?)/);
+          if (coordMatch) {
+            const lat = parseFloat(coordMatch[1]);
+            const lon = parseFloat(coordMatch[2]);
+            if (!isNaN(lat) && !isNaN(lon)) {
+              const label = findNearestPortName(lat, lon);
+              updated.lat = lat;
+              updated.lon = lon;
+              updated.name = label;
+              executeRouteCalculation(
+                originCoords,
+                destCoords,
+                prev.map((x, xi) => (xi === idx ? updated : x))
+              );
+            }
+          }
+          return updated;
+        })
+      );
+    }, 200);
+  };
+
+  const getStopSuggestions = (qText) => {
+    if (!qText) return POPULAR_PORTS.slice(0, 10);
+    const q = qText.toLowerCase().trim();
+    return POPULAR_PORTS.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        p.state.toLowerCase().includes(q) ||
+        (p.category && p.category.toLowerCase().includes(q))
+    ).slice(0, 12);
   };
 
   // Select a port from Autocomplete dropdown
@@ -373,8 +451,12 @@ export default function RoutePlanner({
     const destName = destQuery || 'Destination';
 
     try {
-      exportRoutePlanPDF(currentRoute, origName, destName);
-      triggerToast('Passage plan PDF downloaded directly to your Downloads folder');
+      exportRoutePlanPDF(currentRoute, origName, destName, routes, {
+        stops,
+        cruisingSpeed,
+        vesselDraft,
+      });
+      triggerToast('Complete Route Alpha & Bravo passage plan PDF downloaded');
     } catch (err) {
       console.error('Failed to export passage plan PDF:', err);
       triggerToast('Error generating PDF document');
@@ -477,11 +559,12 @@ export default function RoutePlanner({
 
     setDestQuery('Port of Colombo (Sri Lanka)');
     setDestCoords(dest);
+    setStops([]);
 
     setCruisingSpeed(12.0);
     setVesselDraft(3.2);
 
-    executeRouteCalculation(orig, dest);
+    executeRouteCalculation(orig, dest, []);
     triggerToast('Reset to default Cochin Port → Colombo route');
   };
 
@@ -497,17 +580,16 @@ export default function RoutePlanner({
           </div>
         </div>
 
-        {/* Small Top Action Controls: SOS Distress, Single PDF & Default Reset */}
+        {/* Top Action Controls: SOS, PDF & Reset */}
         <div className="panel-header-actions">
-          {/* High Priority Red SOS Distress Button */}
           <button
             type="button"
             className="btn-route-header-sos"
             onClick={() => setShowSosModal(true)}
-            title="Broadcast GMDSS Mayday Emergency Distress Signal to Nearest Ship, Port & Coast Guard"
+            title="Open GMDSS Mayday Emergency Distress Dispatch"
           >
-            <AlertOctagon size={13} />
-            <span>SOS Distress</span>
+            <LifeBuoy size={13} strokeWidth={2.2} />
+            <span>SOS</span>
           </button>
 
           <button
@@ -540,347 +622,467 @@ export default function RoutePlanner({
         </div>
       )}
 
-      {/* Active Broadcast Beacon Ticker in Main Route Panel */}
+      {/* Active Broadcast Beacon Banner in Route Panel */}
       {sosDistressResult && (
         <div
           onClick={() => setShowSosModal(true)}
           style={{
-            margin: '0 0 14px 0',
+            margin: '0 0 12px 0',
             padding: '10px 14px',
-            background: 'rgba(239, 68, 68, 0.16)',
-            border: '1px solid #ef4444',
-            borderRadius: '8px',
+            background: '#fef2f2',
+            border: '1px solid #fca5a5',
+            borderRadius: '10px',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
             cursor: 'pointer',
-            boxShadow: '0 0 15px rgba(239, 68, 68, 0.25)'
+            gap: '10px',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span
-              style={{
-                display: 'inline-block',
-                width: '10px',
-                height: '10px',
-                borderRadius: '50%',
-                background: '#ef4444',
-                boxShadow: '0 0 10px #ef4444',
-              }}
-            />
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <LifeBuoy size={16} style={{ color: '#dc2626', flexShrink: 0 }} />
             <div>
-              <div style={{ fontSize: '12px', fontWeight: '800', color: '#ef4444' }}>
-                ACTIVE SOS MAYDAY BEACON BROADCASTING
+              <div style={{ fontSize: '12px', fontWeight: '700', color: '#991b1b' }}>
+                SOS Distress Signal Active
               </div>
-              <div style={{ fontSize: '11px', color: '#fca5a5' }}>
-                Ref: {sosDistressResult.dispatch_token} · Intercept ETA: ~{sosDistressResult.sar_response_eta_minutes} min
+              <div style={{ fontSize: '11px', color: '#b91c1c' }}>
+                Ref: {sosDistressResult.dispatch_token} · MRCC ETA ~{sosDistressResult.sar_response_eta_minutes} min
               </div>
             </div>
           </div>
-          <span style={{ fontSize: '11px', color: '#ffffff', background: '#dc2626', padding: '4px 8px', borderRadius: '4px', fontWeight: '700' }}>
-            Open Terminal ➜
+          <span style={{ fontSize: '11px', color: '#ffffff', background: '#dc2626', padding: '5px 10px', borderRadius: '6px', fontWeight: '600', whiteSpace: 'nowrap' }}>
+            View Beacon
           </span>
         </div>
       )}
 
-      {/* Maritime GMDSS SOS Emergency Distress Modal */}
+      {/* Clean Maritime GMDSS SOS Emergency Modal */}
       {showSosModal && (
         <div
+          onClick={() => setShowSosModal(false)}
           style={{
             position: 'fixed',
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
-            background: 'rgba(0, 0, 0, 0.82)',
-            backdropFilter: 'blur(5px)',
+            inset: 0,
+            background: 'rgba(15, 23, 42, 0.58)',
+            backdropFilter: 'blur(4px)',
             zIndex: 10000,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            padding: '16px'
+            padding: '16px',
           }}
         >
           <div
+            onClick={(e) => e.stopPropagation()}
             style={{
-              background: '#0b1329',
-              border: '2px solid #ef4444',
+              background: '#ffffff',
+              border: '1px solid #cbd5e1',
               borderRadius: '14px',
-              maxWidth: '680px',
+              maxWidth: '620px',
               width: '100%',
-              maxHeight: '90vh',
+              maxHeight: '88vh',
               overflowY: 'auto',
-              padding: '24px',
-              boxShadow: '0 0 35px rgba(239, 68, 68, 0.4)',
-              color: '#f1f5f9'
+              boxShadow: '0 24px 48px rgba(15, 23, 42, 0.24)',
+              color: '#0f172a',
             }}
           >
-            {/* Modal Header with Pulsing Beacon */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '18px', borderBottom: '1px solid rgba(239, 68, 68, 0.3)', paddingBottom: '14px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                <div style={{ width: '38px', height: '38px', borderRadius: '50%', background: '#ef4444', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 0 16px #ef4444' }}>
-                  <AlertOctagon size={22} style={{ color: '#ffffff' }} />
+            {/* Clean Modal Header */}
+            <div
+              style={{
+                padding: '16px 20px',
+                background: '#fef2f2',
+                borderBottom: '1px solid #fecaca',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '12px',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '11px' }}>
+                <div
+                  style={{
+                    width: '36px',
+                    height: '36px',
+                    borderRadius: '10px',
+                    background: '#dc2626',
+                    color: '#ffffff',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0,
+                  }}
+                >
+                  <LifeBuoy size={19} />
                 </div>
                 <div>
-                  <h3 style={{ margin: 0, fontSize: '18px', fontWeight: '800', color: '#ffffff', letterSpacing: '0.02em' }}>
-                    GMDSS Maritime SOS Distress Terminal
+                  <h3 style={{ margin: 0, fontSize: '15.5px', fontWeight: '700', color: '#7f1d1d' }}>
+                    Maritime SOS &amp; GMDSS Distress Dispatch
                   </h3>
-                  <span style={{ fontSize: '11.5px', color: '#fca5a5' }}>
-                    IMO / Indian Coast Guard National Maritime SAR & Nearest Ship Relay
-                  </span>
+                  <div style={{ fontSize: '11.5px', color: '#991b1b', marginTop: '2px' }}>
+                    Indian Coast Guard MRCC · VHF Ch 16 (156.800 MHz) · DSC Ch 70
+                  </div>
                 </div>
               </div>
 
               <button
                 type="button"
                 onClick={() => setShowSosModal(false)}
-                style={{ background: 'transparent', border: 'none', color: '#94a3b8', fontSize: '20px', cursor: 'pointer', padding: '4px' }}
+                title="Close"
+                style={{
+                  background: '#ffffff',
+                  border: '1px solid #fecaca',
+                  color: '#991b1b',
+                  borderRadius: '8px',
+                  width: '30px',
+                  height: '30px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                }}
               >
-                ✕
+                <X size={15} />
               </button>
             </div>
 
-            {/* Current Distress Position Strip */}
-            <div style={{ background: '#1e293b', padding: '10px 14px', borderRadius: '8px', border: '1px solid #334155', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '16px', fontSize: '12px' }}>
-              <div>
-                <span style={{ color: '#94a3b8' }}>Vessel Distress Position:</span>{' '}
-                <strong style={{ color: '#38bdf8' }}>{originCoords.lat.toFixed(4)}°N, {originCoords.lon.toFixed(4)}°E</strong>{' '}
-                <span style={{ color: '#cbd5e1' }}>({originCoords.name})</span>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <span style={{ color: '#94a3b8' }}>Craft:</span>
-                <input
-                  type="text"
-                  value={sosVesselId}
-                  onChange={(e) => setSosVesselId(e.target.value)}
-                  style={{ width: '130px', padding: '3px 7px', fontSize: '11px', background: '#0f172a', border: '1px solid #475569', borderRadius: '4px', color: '#ffffff' }}
-                />
-              </div>
-            </div>
-
-            {/* If Distress Beacon is Active, show Active Transmission Card & Voice Mayday Script */}
-            {sosDistressResult ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                {/* Pulsing Active Alert Banner */}
-                <div style={{ background: 'rgba(239, 68, 68, 0.18)', border: '2px solid #ef4444', borderRadius: '10px', padding: '14px', textAlign: 'center' }}>
-                  <div style={{ fontSize: '15px', fontWeight: '800', color: '#ef4444', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}>
-                    <span style={{ width: '10px', height: '10px', borderRadius: '50%', background: '#ef4444', boxShadow: '0 0 10px #ef4444' }} />
-                    MAYDAY DISTRESS TRANSMISSION ACTIVE & LOGGED
-                  </div>
-                  <div style={{ fontSize: '12px', color: '#fca5a5', marginTop: '4px' }}>
-                    Dispatch ID: <strong>{sosDistressResult.dispatch_token}</strong> · Dispatched to: <strong>{sosDistressResult.target_recipient}</strong>
-                  </div>
-                  <div style={{ fontSize: '13px', fontWeight: '700', color: '#ffffff', marginTop: '8px' }}>
-                    ⏳ Fast Interceptor Craft Estimated Intercept ETA: ~{sosDistressResult.sar_response_eta_minutes} minutes
-                  </div>
-                </div>
-
-                {/* IMO Standard VHF Mayday Voice Script */}
-                <div style={{ background: '#0f172a', border: '1px solid #38bdf8', borderRadius: '10px', padding: '16px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#38bdf8', fontWeight: '700', fontSize: '12px' }}>
-                      <Radio size={15} />
-                      <span>OFFICIAL IMO STANDARD MAYDAY VOICE SCRIPT (VHF CH 16):</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleCopyVoiceScript}
-                      style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '4px 10px', fontSize: '11px', background: copiedVoiceScript ? '#059669' : '#1e293b', color: '#ffffff', border: '1px solid #334155', borderRadius: '6px', cursor: 'pointer' }}
-                    >
-                      {copiedVoiceScript ? <Check size={12} /> : <Copy size={12} />}
-                      <span>{copiedVoiceScript ? 'Copied' : 'Copy Script'}</span>
-                    </button>
-                  </div>
-
-                  <pre style={{ margin: 0, padding: '12px', background: '#020617', borderRadius: '6px', fontSize: '12px', lineHeight: '1.6', color: '#38bdf8', fontFamily: 'monospace', whiteSpace: 'pre-wrap', border: '1px solid #1e293b' }}>
-                    {sosDistressResult.voice_mayday_script}
-                  </pre>
-                  <div style={{ fontSize: '10.5px', color: '#94a3b8', marginTop: '6px' }}>
-                    Speak clearly into your VHF Radio on Channel 16 (156.800 MHz) using the text above.
-                  </div>
-                </div>
-
-                {/* Instructions */}
-                <div style={{ background: '#1e293b', borderRadius: '8px', padding: '12px', border: '1px solid #334155', fontSize: '11.5px' }}>
-                  <div style={{ fontWeight: '700', color: '#ffffff', marginBottom: '6px' }}>Immediate Safety Protocols:</div>
-                  <ul style={{ margin: 0, paddingLeft: '18px', color: '#cbd5e1', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    {sosDistressResult.instructions?.map((inst, idx) => (
-                      <li key={idx}>{inst}</li>
-                    ))}
-                  </ul>
-                </div>
-
-                {/* Stand Down / Cancel Button */}
-                <button
-                  type="button"
-                  onClick={handleCancelSOS}
-                  style={{ padding: '10px', background: '#334155', color: '#ffffff', border: 'none', borderRadius: '8px', fontWeight: '700', fontSize: '13px', cursor: 'pointer' }}
-                >
-                  Stand Down / Cancel Distress Alert
-                </button>
-              </div>
-            ) : (
-              /* Pre-Broadcast Form */
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                {/* Nearest Maritime Responders Grid */}
-                <div style={{ fontSize: '11px', fontWeight: '700', color: '#94a3b8', textTransform: 'uppercase' }}>
-                  Nearby Maritime Responders Detected in Area:
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '10px' }}>
-                  {/* Nearest Ship Card */}
-                  <div style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: '8px', padding: '12px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#38bdf8', fontSize: '12px', fontWeight: '700', marginBottom: '6px' }}>
-                      <Ship size={15} />
-                      <span>Nearest Vessel ({nearestContacts?.nearest_ship?.is_simulated_ais ? 'Simulated AIS' : 'AIS'})</span>
-                    </div>
-                    <div style={{ fontSize: '13px', fontWeight: '700', color: '#ffffff' }}>
-                      {nearestContacts?.nearest_ship?.name || 'Scanning traffic...'}
-                    </div>
-                    <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '2px' }}>
-                      {nearestContacts?.nearest_ship?.type || 'Querying coastal corridor'}
-                    </div>
-                    <div style={{ marginTop: '6px', fontSize: '11.5px', color: '#f59e0b', fontWeight: '600' }}>
-                      Distance: <strong>{nearestContacts?.nearest_ship?.distance_nm != null ? `${nearestContacts.nearest_ship.distance_nm} NM` : '—'}</strong> ({nearestContacts?.nearest_ship?.bearing_degrees != null ? `${nearestContacts.nearest_ship.bearing_degrees}° ${nearestContacts.nearest_ship.bearing_cardinal}` : '—'})
-                    </div>
-                    <div style={{ fontSize: '10.5px', color: '#10b981', marginTop: '2px' }}>
-                      Intercept ETA: ~{nearestContacts?.nearest_ship?.intercept_eta_minutes ?? '—'} mins · {nearestContacts?.nearest_ship?.vhf_channel || 'VHF Ch 16 / DSC 70'}
-                    </div>
-                  </div>
-
-                  {/* Nearest Port Card */}
-                  <div style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: '8px', padding: '12px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#10b981', fontSize: '12px', fontWeight: '700', marginBottom: '6px' }}>
-                      <Anchor size={15} />
-                      <span>Nearest Coastal Port</span>
-                    </div>
-                    <div style={{ fontSize: '13px', fontWeight: '700', color: '#ffffff' }}>
-                      {nearestContacts?.nearest_port?.name || 'Locating nearest harbor...'}
-                    </div>
-                    <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '2px' }}>
-                      {nearestContacts?.nearest_port?.state || 'Indian Coastline'}
-                    </div>
-                    <div style={{ marginTop: '6px', fontSize: '11.5px', color: '#f59e0b', fontWeight: '600' }}>
-                      Distance: <strong>{nearestContacts?.nearest_port?.distance_nm != null ? `${nearestContacts.nearest_port.distance_nm} NM` : '—'}</strong> ({nearestContacts?.nearest_port?.bearing_degrees != null ? `${nearestContacts.nearest_port.bearing_degrees}° ${nearestContacts.nearest_port.bearing_cardinal}` : '—'})
-                    </div>
-                    <div style={{ fontSize: '10.5px', color: '#cbd5e1', marginTop: '2px' }}>
-                      {nearestContacts?.nearest_port?.vhf_channel || 'VHF Channel 12 / 16 (Port Control)'}
-                    </div>
-                  </div>
-
-                  {/* Assigned MRCC Card */}
-                  <div style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: '8px', padding: '12px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#ef4444', fontSize: '12px', fontWeight: '700', marginBottom: '6px' }}>
-                      <ShieldAlert size={15} />
-                      <span>Coast Guard MRCC</span>
-                    </div>
-                    <div style={{ fontSize: '13px', fontWeight: '700', color: '#ffffff' }}>
-                      {nearestContacts?.nearest_mrcc?.name || 'Locating nearest MRCC...'}
-                    </div>
-                    <div style={{ fontSize: '11px', color: '#fca5a5', marginTop: '2px' }}>
-                      Hotline: {nearestContacts?.nearest_mrcc?.contact_phone || '1554 (Toll-Free)'}
-                    </div>
-                    <div style={{ marginTop: '6px', fontSize: '11.5px', color: '#f59e0b', fontWeight: '600' }}>
-                      Range: <strong>{nearestContacts?.nearest_mrcc?.distance_nm != null ? `${nearestContacts.nearest_mrcc.distance_nm} NM` : '—'}</strong> · SAR Fast Craft
-                    </div>
-                    <div style={{ fontSize: '10.5px', color: '#cbd5e1', marginTop: '2px' }}>
-                      VHF Channel 16 / DSC Ch 70 (2182 kHz)
-                    </div>
-                  </div>
-                </div>
-
-                {/* Target Relay Recipient Selector */}
+            <div style={{ padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              {/* Vessel Coordinates & Registration Strip */}
+              <div
+                style={{
+                  background: '#f8fafc',
+                  padding: '10px 14px',
+                  borderRadius: '10px',
+                  border: '1px solid #e2e8f0',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: '10px',
+                  fontSize: '12px',
+                }}
+              >
                 <div>
-                  <label style={{ color: '#94a3b8', fontSize: '11px', fontWeight: '700', display: 'block', marginBottom: '6px', textTransform: 'uppercase' }}>
-                    Distress Alert Recipient:
-                  </label>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '8px' }}>
-                    {[
-                      { id: 'ALL_STATIONS', label: '📡 All Stations (Ship + Port + ICG)', desc: 'Full SAR Dispatch' },
-                      { id: 'NEAREST_SHIP', label: '🚢 Nearest Ship Only', desc: 'VHF DSC Ch 70' },
-                      { id: 'NEAREST_PORT', label: '⚓ Nearest Port Authority', desc: 'VHF Ch 12/16' },
-                      { id: 'MRCC', label: '🛡️ Coast Guard MRCC', desc: 'National SAR' }
-                    ].map((opt) => (
+                  <div style={{ fontSize: '10.5px', color: '#64748b', fontWeight: '600', textTransform: 'uppercase' }}>
+                    Distress Fix
+                  </div>
+                  <div style={{ fontWeight: '700', color: '#0369a1', marginTop: '2px' }}>
+                    {originCoords.lat.toFixed(4)}°N, {originCoords.lon.toFixed(4)}°E{' '}
+                    <span style={{ color: '#475569', fontWeight: '500' }}>
+                      ({originCoords.name})
+                    </span>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <label style={{ fontSize: '11px', color: '#64748b', fontWeight: '600' }}>Vessel ID:</label>
+                  <input
+                    type="text"
+                    value={sosVesselId}
+                    onChange={(e) => setSosVesselId(e.target.value)}
+                    style={{
+                      width: '132px',
+                      padding: '5px 8px',
+                      fontSize: '11.5px',
+                      fontWeight: '600',
+                      background: '#ffffff',
+                      border: '1px solid #cbd5e1',
+                      borderRadius: '6px',
+                      color: '#0f172a',
+                    }}
+                  />
+                </div>
+              </div>
+
+              {sosDistressResult ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  {/* Confirmed Dispatch Card */}
+                  <div
+                    style={{
+                      background: '#fef2f2',
+                      border: '1px solid #fca5a5',
+                      borderRadius: '10px',
+                      padding: '13px 15px',
+                    }}
+                  >
+                    <div style={{ fontSize: '13.5px', fontWeight: '700', color: '#991b1b' }}>
+                      Mayday Distress Signal Logged &amp; Routed
+                    </div>
+                    <div style={{ fontSize: '12px', color: '#7f1d1d', marginTop: '4px' }}>
+                      Dispatch Token: <strong>{sosDistressResult.dispatch_token}</strong> · Recipient:{' '}
+                      <strong>{sosDistressResult.target_recipient}</strong> · Estimated SAR ETA:{' '}
+                      <strong>~{sosDistressResult.sar_response_eta_minutes} min</strong>
+                    </div>
+                  </div>
+
+                  {/* VHF Ch 16 Voice Script */}
+                  <div
+                    style={{
+                      background: '#f8fafc',
+                      border: '1px solid #bae6fd',
+                      borderRadius: '10px',
+                      padding: '13px 15px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#0369a1', fontWeight: '700', fontSize: '12px' }}>
+                        <Radio size={14} />
+                        <span>IMO Standard VHF Ch 16 Mayday Script</span>
+                      </div>
                       <button
-                        key={opt.id}
                         type="button"
-                        onClick={() => setSosTargetRecipient(opt.id)}
+                        onClick={handleCopyVoiceScript}
                         style={{
-                          padding: '8px 10px',
-                          background: sosTargetRecipient === opt.id ? 'rgba(239, 68, 68, 0.2)' : '#1e293b',
-                          border: sosTargetRecipient === opt.id ? '2px solid #ef4444' : '1px solid #334155',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '4px',
+                          padding: '4px 10px',
+                          fontSize: '11px',
+                          fontWeight: '600',
+                          background: copiedVoiceScript ? '#ecfdf5' : '#ffffff',
+                          color: copiedVoiceScript ? '#047857' : '#334155',
+                          border: `1px solid ${copiedVoiceScript ? '#a7f3d0' : '#cbd5e1'}`,
                           borderRadius: '6px',
-                          color: '#ffffff',
                           cursor: 'pointer',
-                          textAlign: 'left',
-                          fontSize: '11.5px'
                         }}
                       >
-                        <div style={{ fontWeight: '700' }}>{opt.label}</div>
-                        <div style={{ fontSize: '10px', color: '#94a3b8' }}>{opt.desc}</div>
+                        {copiedVoiceScript ? <Check size={12} /> : <Copy size={12} />}
+                        <span>{copiedVoiceScript ? 'Copied' : 'Copy Script'}</span>
                       </button>
-                    ))}
-                  </div>
-                </div>
+                    </div>
 
-                {/* Nature of Distress & Souls on Board */}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', fontSize: '12px' }}>
-                  <div>
-                    <label style={{ color: '#94a3b8', display: 'block', marginBottom: '4px' }}>Nature of Distress:</label>
-                    <select
-                      value={sosDistressType}
-                      onChange={(e) => setSosDistressType(e.target.value)}
-                      style={{ width: '100%', padding: '8px 10px', background: '#1e293b', border: '1px solid #334155', borderRadius: '6px', color: '#ffffff' }}
+                    <pre
+                      style={{
+                        margin: 0,
+                        padding: '10px 12px',
+                        background: '#ffffff',
+                        borderRadius: '8px',
+                        fontSize: '11.5px',
+                        lineHeight: '1.55',
+                        color: '#0f172a',
+                        fontFamily: 'var(--font-mono)',
+                        whiteSpace: 'pre-wrap',
+                        border: '1px solid #e2e8f0',
+                      }}
                     >
-                      <option value="ENGINE_FAILURE_DRIFT">Engine Failure & Leeway Drift</option>
-                      <option value="HULL_BREACH_FLOODING">Hull Breach / Taking Water</option>
-                      <option value="FIRE_EXPLOSION">Fire / Explosion On Board</option>
-                      <option value="MEDICAL_EMERGENCY">Medical Emergency At Sea</option>
-                      <option value="MAN_OVERBOARD">Man Overboard (MOB)</option>
-                      <option value="CAPSIZED_VESSEL">Vessel Listing / Capsized</option>
-                    </select>
+                      {sosDistressResult.voice_mayday_script}
+                    </pre>
                   </div>
 
-                  <div>
-                    <label style={{ color: '#94a3b8', display: 'block', marginBottom: '4px' }}>Persons on Board (POB):</label>
-                    <input
-                      type="number"
-                      min="1"
-                      value={sosCrewCount}
-                      onChange={(e) => setSosCrewCount(parseInt(e.target.value, 10) || 4)}
-                      style={{ width: '100%', padding: '8px 10px', background: '#1e293b', border: '1px solid #334155', borderRadius: '6px', color: '#ffffff' }}
-                    />
+                  {/* Safety Instructions */}
+                  {Array.isArray(sosDistressResult.instructions) && sosDistressResult.instructions.length > 0 && (
+                    <div style={{ background: '#f8fafc', borderRadius: '10px', padding: '12px 14px', border: '1px solid #e2e8f0', fontSize: '12px' }}>
+                      <div style={{ fontWeight: '700', color: '#0f172a', marginBottom: '6px' }}>Immediate Crew Actions</div>
+                      <ul style={{ margin: 0, paddingLeft: '18px', color: '#475569', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        {sosDistressResult.instructions.map((inst, idx) => (
+                          <li key={idx}>{inst}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {/* Footer Actions: Download Receipt + Stand Down */}
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        exportSOSReceiptPDF(sosDistressResult, {
+                          vessel_id: `${sosVesselId} (ORCA-INDIA)`,
+                          coordinates: `${originCoords.lat.toFixed(4)}°N, ${originCoords.lon.toFixed(4)}°E (${originCoords.name})`,
+                          pob: `${sosCrewCount} Crew`,
+                        })
+                      }
+                      style={{
+                        flex: 1,
+                        padding: '10px 12px',
+                        background: '#0284c7',
+                        color: '#ffffff',
+                        border: 'none',
+                        borderRadius: '8px',
+                        fontWeight: '600',
+                        fontSize: '12.5px',
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: '6px',
+                      }}
+                    >
+                      <Download size={14} />
+                      <span>Download SOS Receipt PDF</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleCancelSOS}
+                      style={{
+                        flex: 1,
+                        padding: '10px 12px',
+                        background: '#f1f5f9',
+                        color: '#334155',
+                        border: '1px solid #cbd5e1',
+                        borderRadius: '8px',
+                        fontWeight: '600',
+                        fontSize: '12.5px',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Stand Down / Cancel Alert
+                    </button>
                   </div>
                 </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                  {/* Nearest Real Maritime Responders */}
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
+                    <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '12px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#047857', fontSize: '11.5px', fontWeight: '700', marginBottom: '5px' }}>
+                        <Anchor size={14} />
+                        <span>Nearest Harbour</span>
+                      </div>
+                      <div style={{ fontSize: '13px', fontWeight: '700', color: '#0f172a' }}>
+                        {nearestContacts?.nearest_port?.name || 'Locating harbour...'}
+                      </div>
+                      <div style={{ fontSize: '11.5px', color: '#475569', marginTop: '3px' }}>
+                        {nearestContacts?.nearest_port?.distance_nm != null
+                          ? `${nearestContacts.nearest_port.distance_nm} NM (${nearestContacts.nearest_port.bearing_degrees}° ${nearestContacts.nearest_port.bearing_cardinal})`
+                          : 'Calculating distance...'}
+                      </div>
+                      <div style={{ fontSize: '11px', color: '#64748b', marginTop: '3px' }}>
+                        {nearestContacts?.nearest_port?.vhf_channel || 'VHF Ch 12 / Ch 16'}
+                      </div>
+                    </div>
 
-                {/* Big Red Broadcast Button */}
-                <button
-                  type="button"
-                  disabled={isDispatchingSos}
-                  onClick={handleBroadcastSOS}
-                  style={{
-                    marginTop: '8px',
-                    padding: '14px',
-                    background: 'linear-gradient(135deg, #dc2626 0%, #b91c1c 100%)',
-                    color: '#ffffff',
-                    border: '2px solid #ef4444',
-                    borderRadius: '8px',
-                    fontWeight: '800',
-                    fontSize: '14px',
-                    cursor: isDispatchingSos ? 'not-allowed' : 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '10px',
-                    boxShadow: '0 4px 20px rgba(220, 38, 38, 0.4)',
-                    letterSpacing: '0.03em'
-                  }}
-                >
-                  <AlertOctagon size={18} />
-                  <span>{isDispatchingSos ? 'TRANSMITTING BEACON...' : 'TRANSMIT GMDSS MAYDAY DISTRESS BEACON'}</span>
-                </button>
-              </div>
-            )}
+                    <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '12px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#dc2626', fontSize: '11.5px', fontWeight: '700', marginBottom: '5px' }}>
+                        <ShieldAlert size={14} />
+                        <span>Assigned Coast Guard MRCC</span>
+                      </div>
+                      <div style={{ fontSize: '13px', fontWeight: '700', color: '#0f172a' }}>
+                        {nearestContacts?.nearest_mrcc?.name || 'Locating MRCC...'}
+                      </div>
+                      <div style={{ fontSize: '11.5px', color: '#475569', marginTop: '3px' }}>
+                        Range: {nearestContacts?.nearest_mrcc?.distance_nm != null ? `${nearestContacts.nearest_mrcc.distance_nm} NM` : '—'} · SAR Toll-Free: 1554
+                      </div>
+                      <div style={{ fontSize: '11px', color: '#64748b', marginTop: '3px' }}>
+                        {nearestContacts?.nearest_mrcc?.contact_phone || 'VHF Ch 16 / DSC Ch 70'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Recipient Selector */}
+                  <div>
+                    <label style={{ color: '#475569', fontSize: '11px', fontWeight: '700', display: 'block', marginBottom: '6px', textTransform: 'uppercase' }}>
+                      Alert Recipient
+                    </label>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
+                      {[
+                        { id: 'ALL_STATIONS', label: 'All Stations', desc: 'Port + Coast Guard MRCC' },
+                        { id: 'NEAREST_PORT', label: 'Nearest Port', desc: 'Harbour Control Ch 12/16' },
+                        { id: 'MRCC', label: 'Coast Guard MRCC', desc: 'National SAR Center' },
+                      ].map((opt) => {
+                        const selected = sosTargetRecipient === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setSosTargetRecipient(opt.id)}
+                            style={{
+                              padding: '8px 10px',
+                              background: selected ? '#fef2f2' : '#ffffff',
+                              border: selected ? '1.5px solid #dc2626' : '1px solid #cbd5e1',
+                              borderRadius: '8px',
+                              color: selected ? '#991b1b' : '#0f172a',
+                              cursor: 'pointer',
+                              textAlign: 'left',
+                            }}
+                          >
+                            <div style={{ fontSize: '12px', fontWeight: '700' }}>{opt.label}</div>
+                            <div style={{ fontSize: '10.5px', color: selected ? '#b91c1c' : '#64748b', marginTop: '1px' }}>{opt.desc}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Nature of Distress & Persons on Board */}
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 140px', gap: '10px', fontSize: '12px' }}>
+                    <div>
+                      <label style={{ color: '#475569', fontSize: '11px', fontWeight: '700', display: 'block', marginBottom: '4px', textTransform: 'uppercase' }}>
+                        Nature of Distress
+                      </label>
+                      <select
+                        value={sosDistressType}
+                        onChange={(e) => setSosDistressType(e.target.value)}
+                        style={{
+                          width: '100%',
+                          padding: '8px 10px',
+                          background: '#ffffff',
+                          border: '1px solid #cbd5e1',
+                          borderRadius: '8px',
+                          color: '#0f172a',
+                          fontSize: '12.5px',
+                        }}
+                      >
+                        <option value="ENGINE_FAILURE_DRIFT">Engine Failure &amp; Leeway Drift</option>
+                        <option value="HULL_BREACH_FLOODING">Hull Breach / Taking Water</option>
+                        <option value="FIRE_EXPLOSION">Fire / Explosion On Board</option>
+                        <option value="MEDICAL_EMERGENCY">Medical Emergency At Sea</option>
+                        <option value="MAN_OVERBOARD">Man Overboard (MOB)</option>
+                        <option value="CAPSIZED_VESSEL">Vessel Listing / Capsized</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label style={{ color: '#475569', fontSize: '11px', fontWeight: '700', display: 'block', marginBottom: '4px', textTransform: 'uppercase' }}>
+                        Crew (POB)
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="200"
+                        value={sosCrewCount}
+                        onChange={(e) => setSosCrewCount(parseInt(e.target.value, 10) || 4)}
+                        style={{
+                          width: '100%',
+                          padding: '8px 10px',
+                          background: '#ffffff',
+                          border: '1px solid #cbd5e1',
+                          borderRadius: '8px',
+                          color: '#0f172a',
+                          fontSize: '12.5px',
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Clean Transmit Button */}
+                  <button
+                    type="button"
+                    disabled={isDispatchingSos}
+                    onClick={handleBroadcastSOS}
+                    style={{
+                      marginTop: '4px',
+                      padding: '12px 16px',
+                      background: '#dc2626',
+                      color: '#ffffff',
+                      border: 'none',
+                      borderRadius: '9px',
+                      fontWeight: '700',
+                      fontSize: '13px',
+                      cursor: isDispatchingSos ? 'not-allowed' : 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '8px',
+                      opacity: isDispatchingSos ? 0.75 : 1,
+                    }}
+                  >
+                    <LifeBuoy size={16} />
+                    <span>{isDispatchingSos ? 'Transmitting GMDSS Beacon...' : 'Broadcast Mayday Distress Signal'}</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -985,7 +1187,7 @@ export default function RoutePlanner({
         {/* Autocomplete Suggestions for Departure */}
         {showOriginDropdown && originSuggestions.length > 0 && (
           <div className="endpoint-autocomplete-dropdown">
-            <div className="autocomplete-header">POPULAR PORTS & ANCHORAGES</div>
+            <div className="autocomplete-header">COMMERCIAL PORTS &amp; FISHING HARBOURS</div>
             {originSuggestions.map((port) => (
               <div
                 key={port.id}
@@ -996,7 +1198,7 @@ export default function RoutePlanner({
                 <div className="item-meta">
                   <span className="item-name">{port.name}</span>
                   <span className="item-sub">
-                    {port.state} · {port.lat.toFixed(4)}°N, {port.lon.toFixed(4)}°E
+                    {port.category || 'Port'} · {port.state} · {port.lat.toFixed(4)}°N, {port.lon.toFixed(4)}°E
                   </span>
                 </div>
               </div>
@@ -1004,7 +1206,7 @@ export default function RoutePlanner({
           </div>
         )}
 
-        {/* Middle Connector with Circular Swap Button */}
+        {/* Middle Connector with Add Stop + Circular Swap Button */}
         <div className="route-endpoints-divider">
           <div className="connector-trail">
             <span className="trail-dot" />
@@ -1013,14 +1215,113 @@ export default function RoutePlanner({
           </div>
           <button
             type="button"
+            className="btn-add-route-stop"
+            onClick={handleAddStop}
+            title="Add intermediate port or random ocean stop"
+          >
+            <Plus size={12} />
+            <span>Add Stop</span>
+          </button>
+          <button
+            type="button"
             className="btn-swap-endpoints"
             onClick={handleSwapEndpoints}
-            title="Reverse Route (Swap Departure and Destination)"
+            title="Reverse Route (Swap Departure, stops & Destination)"
           >
             <ArrowUpDown size={14} />
           </button>
           <div className="connector-rule" />
         </div>
+
+        {/* Intermediate Multi-Stop Waypoint Rows */}
+        {stops.map((st, idx) => {
+          const stopSuggestions = st.showDropdown ? getStopSuggestions(st.query) : [];
+          return (
+            <React.Fragment key={st.id}>
+              <div className="route-card-endpoint-row route-stop-row">
+                <div className="endpoint-pin-badge stop-badge" title={`Intermediate Stop ${idx + 1}`}>
+                  <span>{idx + 1}</span>
+                </div>
+                <div className="endpoint-input-container">
+                  <input
+                    type="text"
+                    className="endpoint-search-input"
+                    placeholder={`Stop ${idx + 1}: port, harbour, or pick on map...`}
+                    value={st.query}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setStops((prev) =>
+                        prev.map((x, i) => (i === idx ? { ...x, query: val, showDropdown: true } : x))
+                      );
+                    }}
+                    onFocus={() =>
+                      setStops((prev) => prev.map((x, i) => (i === idx ? { ...x, showDropdown: true } : x)))
+                    }
+                    onBlur={() => handleStopBlur(idx)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleStopBlur(idx);
+                    }}
+                  />
+                  {st.query && (
+                    <button
+                      type="button"
+                      className="btn-clear-endpoint"
+                      onClick={() => handleRemoveStop(idx)}
+                      title={`Remove stop ${idx + 1}`}
+                    >
+                      <X size={13} />
+                    </button>
+                  )}
+                </div>
+
+                <div className="endpoint-actions-bar">
+                  <button
+                    type="button"
+                    className={`btn-endpoint-action pick-map ${pickingMode === `stop-${idx}` ? 'active-picking' : ''}`}
+                    onClick={() => {
+                      if (onStartPickOnMap) onStartPickOnMap(`stop-${idx}`);
+                    }}
+                    title={`Click anywhere on ocean/map to place Stop ${idx + 1}`}
+                  >
+                    <MapPin size={14} />
+                    <span className="pick-btn-label">Map</span>
+                  </button>
+                  {!st.query && (
+                    <button
+                      type="button"
+                      className="btn-endpoint-action"
+                      onClick={() => handleRemoveStop(idx)}
+                      title={`Remove Stop ${idx + 1}`}
+                    >
+                      <X size={13} />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {st.showDropdown && stopSuggestions.length > 0 && (
+                <div className="endpoint-autocomplete-dropdown">
+                  <div className="autocomplete-header">STOP {idx + 1}: PORTS, HARBOURS OR CLICK MAP</div>
+                  {stopSuggestions.map((port) => (
+                    <div
+                      key={port.id}
+                      className="autocomplete-item"
+                      onMouseDown={() => handleSelectStopPort(idx, port)}
+                    >
+                      <MapPin size={13} className="item-pin-icon" />
+                      <div className="item-meta">
+                        <span className="item-name">{port.name}</span>
+                        <span className="item-sub">
+                          {port.category || 'Port'} · {port.state} · {port.lat.toFixed(4)}°N, {port.lon.toFixed(4)}°E
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </React.Fragment>
+          );
+        })}
 
         {/* Destination Row (B) */}
         <div className="route-card-endpoint-row destination">
@@ -1077,7 +1378,7 @@ export default function RoutePlanner({
         {/* Autocomplete Suggestions for Destination */}
         {showDestDropdown && destSuggestions.length > 0 && (
           <div className="endpoint-autocomplete-dropdown">
-            <div className="autocomplete-header">POPULAR PORTS & ANCHORAGES</div>
+            <div className="autocomplete-header">COMMERCIAL PORTS &amp; FISHING HARBOURS</div>
             {destSuggestions.map((port) => (
               <div
                 key={port.id}
@@ -1088,7 +1389,7 @@ export default function RoutePlanner({
                 <div className="item-meta">
                   <span className="item-name">{port.name}</span>
                   <span className="item-sub">
-                    {port.state} · {port.lat.toFixed(4)}°N, {port.lon.toFixed(4)}°E
+                    {port.category || 'Port'} · {port.state} · {port.lat.toFixed(4)}°N, {port.lon.toFixed(4)}°E
                   </span>
                 </div>
               </div>

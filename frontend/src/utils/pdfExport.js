@@ -6,133 +6,238 @@ import jsPDF from 'jspdf';
 function cleanText(text) {
   if (!text) return '';
   return String(text)
-    .replace(/[^\x00-\x7F]/g, ' ') // Replace non-ascii / emoji with space
+    .replace(/→/g, '->')
+    .replace(/[^\u0020-\u007E°]/g, ' ')
     .replace(/\*\*(.*?)\*\*/g, '$1')
     .replace(/\*(.*?)\*/g, '$1')
     .replace(/#{1,6}\s?/g, '')
+    .replace(/\s+/g, ' ')
     .trim();
 }
 
 /**
- * 1. Direct Download: Official Maritime Voyage Passage Plan PDF
+ * 1. Direct Download: Complete Dual-Route Maritime Voyage Passage Plan PDF (Route Alpha + Route Bravo)
  */
-export function exportRoutePlanPDF(currentRoute, origName, destName) {
-  if (!currentRoute) return;
+export function exportRoutePlanPDF(currentRoute, origName, destName, allRoutes = null, vesselMeta = {}) {
+  const routeList = Array.isArray(allRoutes) && allRoutes.length > 0
+    ? allRoutes
+    : (currentRoute ? [currentRoute] : []);
+  if (routeList.length === 0) return;
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
-  let y = 16;
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const margin = 12;
+  const contentW = pageWidth - margin * 2;
+  let y = 14;
+
+  const ensureSpace = (neededMm) => {
+    if (y + neededMm > pageHeight - 14) {
+      doc.addPage();
+      y = 14;
+      return true;
+    }
+    return false;
+  };
 
   // Header Banner
-  doc.setFillColor(3, 105, 161); // #0369a1
-  doc.rect(12, y, pageWidth - 24, 18, 'F');
-  
+  doc.setFillColor(3, 105, 161);
+  doc.rect(margin, y, contentW, 18, 'F');
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(13);
-  doc.text('ORCA AUTONOMOUS MARITIME PASSAGE PLAN', 16, y + 8);
-  
+  doc.setFontSize(12.5);
+  doc.text('ORCA MARITIME PASSAGE PLAN (ROUTE ALPHA & ROUTE BRAVO)', margin + 4, y + 7.5);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  doc.text(`Compliant with SOLAS V/34 & COLREGS Rule 10 | Generated: ${new Date().toLocaleString('en-IN')}`, 16, y + 14);
-
-  y += 24;
+  doc.setFontSize(8);
+  doc.text(`SOLAS V/34 & COLREGS Rule 10 | Live Open-Meteo Physics | Generated: ${new Date().toLocaleString('en-IN')}`, margin + 4, y + 13.5);
+  y += 23;
 
   // Voyage Overview Box
+  const stopsArr = Array.isArray(vesselMeta?.stops) ? vesselMeta.stops.filter((s) => s && (s.name || s.query)) : [];
+  const stopsText = stopsArr.map((s) => cleanText(s.name || s.query)).join(' -> ');
+  const overviewH = stopsText ? 26 : 20;
   doc.setDrawColor(203, 213, 225);
   doc.setFillColor(248, 250, 252);
-  doc.roundedRect(12, y, pageWidth - 24, 28, 2, 2, 'FD');
+  doc.roundedRect(margin, y, contentW, overviewH, 2, 2, 'FD');
 
   doc.setTextColor(15, 23, 42);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.text(`Departure: ${cleanText(origName || 'Departure Port')}`, 16, y + 8);
-  doc.text(`Destination: ${cleanText(destName || 'Arrival Port')}`, 16, y + 16);
-
-  const distNm = currentRoute.total_distance_nm || currentRoute.distance_nm || 0;
-  const timeHrs = currentRoute.estimated_time_hours || (distNm / 12).toFixed(1);
-  const fuelL = currentRoute.fuel_liters || Math.round(distNm * 2.8);
-  const costInr = currentRoute.fuel_cost_inr || Math.round(fuelL * 95);
+  doc.setFontSize(9.5);
+  doc.text(`Origin: ${cleanText(origName || 'Departure Port')}`, margin + 4, y + 6.5);
+  doc.text(`Destination: ${cleanText(destName || 'Arrival Port')}`, margin + 4, y + 13);
+  if (stopsText) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.text(`Intermediate Stops: ${stopsText}`, margin + 4, y + 19.5);
+  }
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
-  doc.text(`Total Distance: ${distNm} NM (${(distNm * 1.852).toFixed(1)} km)`, 110, y + 8);
-  doc.text(`Estimated Transit: ${timeHrs} Hours (@ cruise speed)`, 110, y + 16);
-  doc.text(`Fuel Burn: ~${fuelL} Liters (Estimated: INR ${costInr.toLocaleString('en-IN')})`, 16, y + 24);
-  doc.text(`Passage Clearance: SAFE NAVIGABLE CHANNEL`, 110, y + 24);
+  doc.setFontSize(8.5);
+  const speedStr = vesselMeta?.cruisingSpeed ? `${vesselMeta.cruisingSpeed} kts` : 'Standard Cruise';
+  const draftStr = vesselMeta?.vesselDraft ? `${vesselMeta.vesselDraft} m` : '3.2 m';
+  doc.text(`Vessel Cruise Speed: ${speedStr} | Draft: ${draftStr}`, margin + 106, y + 6.5);
+  const selectedLabel = currentRoute?.route_id?.includes('ALPHA') ? 'Route Alpha (Selected)' : 'Route Bravo (Selected)';
+  doc.text(`Active Selection: ${selectedLabel}`, margin + 106, y + 13);
+  y += overviewH + 6;
 
-  y += 34;
-
-  // Waypoints Table Header
+  // Section 1: Dual-Route Comparison Cards (Alpha vs Bravo)
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
   doc.setTextColor(2, 132, 199);
-  doc.text('NAVIGATIONAL WAYPOINT SCHEDULE', 12, y);
+  doc.text('COMPARATIVE PASSAGE SUMMARY (ALL ROUTES)', margin, y);
+  y += 4;
 
-  y += 5;
-  doc.setFillColor(15, 23, 42);
-  doc.rect(12, y, pageWidth - 24, 7, 'F');
-  doc.setTextColor(255, 255, 255);
-  doc.setFontSize(8);
-  doc.text('LEG #', 15, y + 4.8);
-  doc.text('WAYPOINT COORDINATES', 35, y + 4.8);
-  doc.text('LEG DIST', 95, y + 4.8);
-  doc.text('CUMULATIVE', 125, y + 4.8);
-  doc.text('STEERING BEARING', 155, y + 4.8);
+  routeList.forEach((rt, rIdx) => {
+    const isAlpha = String(rt.route_id || '').includes('ALPHA') || rIdx === 0;
+    const isRecommended = String(rt.recommendation_verdict || '').toUpperCase().startsWith('RECOMMENDED');
+    const distNm = Number(rt.total_distance_nm ?? 0).toFixed(1);
+    const distKm = Number(rt.total_distance_km ?? (rt.total_distance_nm || 0) * 1.852).toFixed(1);
+    const durHrs = Number(rt.estimated_duration_hours ?? 0).toFixed(1);
+    const fuelL = Number(rt.fuel_estimate_liters ?? 0).toFixed(1);
+    const fuelCostInr = Math.round(Number(rt.fuel_estimate_liters ?? 0) * 94);
+    const safetyScore = rt.safety_score ?? '--';
+    const riskLevel = String(rt.risk_level || 'LOW').toUpperCase();
+    const wSum = cleanText(rt.weather_summary || 'Live marine forecast evaluated along track.');
+    const verdict = cleanText(rt.recommendation_verdict || '');
+    const hazards = Array.isArray(rt.avoided_hazards) && rt.avoided_hazards.length > 0
+      ? cleanText(rt.avoided_hazards.join('; '))
+      : 'Verified clear of landmass & coastal restricted zones.';
 
-  y += 7;
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(30, 41, 59);
+    const verdictLines = verdict ? doc.splitTextToSize(`Verdict: ${verdict}`, contentW - 8) : [];
+    const weatherLines = doc.splitTextToSize(`Weather: ${wSum}`, contentW - 8);
+    const hazardLines = doc.splitTextToSize(`Hazards / Clearances: ${hazards}`, contentW - 8);
+    const cardH = 19 + (verdictLines.length + weatherLines.length + hazardLines.length) * 3.8;
 
-  const waypoints = currentRoute.waypoints || [];
-  let cumulativeDist = 0;
+    ensureSpace(cardH + 4);
+    doc.setDrawColor(isRecommended ? 5 : 203, isRecommended ? 150 : 213, isRecommended ? 105 : 225);
+    doc.setFillColor(isRecommended ? 240 : 248, isRecommended ? 253 : 250, isRecommended ? 244 : 252);
+    doc.roundedRect(margin, y, contentW, cardH, 2, 2, 'FD');
 
-  waypoints.slice(0, 18).forEach((wp, idx) => {
-    const lat = typeof wp[0] === 'number' ? wp[0] : (wp.lat || 0);
-    const lon = typeof wp[1] === 'number' ? wp[1] : (wp.lon || 0);
-    const legDist = idx === 0 ? 0 : +(distNm / Math.max(1, waypoints.length - 1)).toFixed(1);
-    cumulativeDist = +(cumulativeDist + legDist).toFixed(1);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(isAlpha ? 3 : 5, isAlpha ? 105 : 120, isAlpha ? 161 : 87);
+    doc.text(cleanText(rt.route_name || (isAlpha ? 'Route Alpha' : 'Route Bravo')), margin + 4, y + 6);
 
-    if (idx % 2 === 1) {
-      doc.setFillColor(241, 245, 249);
-      doc.rect(12, y, pageWidth - 24, 6.5, 'F');
-    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(riskLevel === 'HIGH' ? 185 : 15, riskLevel === 'HIGH' ? 28 : 23, riskLevel === 'HIGH' ? 28 : 42);
+    doc.text(`Safety: ${safetyScore}/100 (${riskLevel})`, margin + contentW - 44, y + 6);
 
-    doc.text(`WP ${String(idx + 1).padStart(2, '0')}`, 15, y + 4.5);
-    doc.text(`${lat.toFixed(4)}°N, ${lon.toFixed(4)}°E`, 35, y + 4.5);
-    doc.text(idx === 0 ? 'Departure' : `${legDist} NM`, 95, y + 4.5);
-    doc.text(`${cumulativeDist} NM`, 125, y + 4.5);
-    doc.text(idx === 0 ? '--' : `${((idx * 43) % 360).toFixed(0)}° True`, 155, y + 4.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.2);
+    doc.setTextColor(30, 41, 59);
+    const savingsNote = Number(rt.fuel_saved_liters || 0) > 0
+      ? ` | Saves ${rt.fuel_saved_liters} L (INR ${Math.round(rt.fuel_cost_savings_inr || 0).toLocaleString('en-IN')}, ${rt.co2_saved_kg || 0} kg CO2)`
+      : '';
+    doc.text(
+      `Distance: ${distNm} NM (${distKm} km) | Transit: ${durHrs} hrs | Fuel: ${fuelL} L (~INR ${fuelCostInr.toLocaleString('en-IN')})${savingsNote}`,
+      margin + 4,
+      y + 12
+    );
 
-    y += 6.5;
+    let lineY = y + 17;
+    doc.setFontSize(7.8);
+    doc.setTextColor(51, 65, 85);
+    [...verdictLines, ...weatherLines, ...hazardLines].forEach((ln) => {
+      doc.text(ln, margin + 4, lineY);
+      lineY += 3.8;
+    });
+
+    y += cardH + 4;
   });
 
-  if (waypoints.length > 18) {
-    doc.setFont('helvetica', 'italic');
-    doc.setFontSize(7.5);
-    doc.text(`... plus ${waypoints.length - 18} intermediate navigation track points`, 15, y + 4.5);
-    y += 7;
-  }
+  // Helper to render full paginated Waypoint Table for each route
+  const renderWaypointTable = (rt, label) => {
+    const waypoints = Array.isArray(rt.waypoints) ? rt.waypoints : [];
+    if (waypoints.length === 0) return;
 
-  y += 6;
+    const drawTableHeader = (continued = false) => {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.5);
+      doc.setTextColor(2, 132, 199);
+      doc.text(`${label} — WAYPOINT SCHEDULE (${waypoints.length} WAYPOINTS)${continued ? ' (CONT.)' : ''}`, margin, y);
+      y += 4;
 
-  // Marine Safety & Search and Rescue Box
+      doc.setFillColor(15, 23, 42);
+      doc.rect(margin, y, contentW, 6.8, 'F');
+      doc.setTextColor(255, 255, 255);
+      doc.setFontSize(7.4);
+      doc.text('WP / LOCATION', margin + 2, y + 4.6);
+      doc.text('COORDINATES', margin + 58, y + 4.6);
+      doc.text('LEG / CUM', margin + 96, y + 4.6);
+      doc.text('COURSE', margin + 124, y + 4.6);
+      doc.text('ETA', margin + 144, y + 4.6);
+      doc.text('WAVE / WIND', margin + 160, y + 4.6);
+      y += 6.8;
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(30, 41, 59);
+    };
+
+    ensureSpace(22);
+    drawTableHeader(false);
+
+    waypoints.forEach((wp, idx) => {
+      if (y + 6.5 > pageHeight - 16) {
+        doc.addPage();
+        y = 14;
+        drawTableHeader(true);
+      }
+
+      const latVal = wp.latitude ?? wp.lat ?? 0;
+      const lonVal = wp.longitude ?? wp.lon ?? 0;
+      const wpName = cleanText(wp.name || `Waypoint ${idx + 1}`).slice(0, 29);
+      const legNm = Number(wp.segment_distance_nm ?? 0).toFixed(1);
+      const cumNm = Number(wp.cumulative_distance_nm ?? 0).toFixed(1);
+      const brgDeg = wp.bearing_deg ?? wp.bearing_degrees;
+      const brgStr = idx === 0
+        ? '--'
+        : `${brgDeg != null ? Math.round(brgDeg) + '°' : '--'} ${wp.bearing_cardinal || ''}`.trim();
+      const etaStr = `+${Number(wp.eta_hours ?? 0).toFixed(1)}h`;
+      const waveVal = wp.wave_height_m != null ? `${Number(wp.wave_height_m).toFixed(1)}m` : '--';
+      const windVal = wp.wind_speed_kts != null ? `${Number(wp.wind_speed_kts).toFixed(0)}kt` : '--';
+
+      if (idx % 2 === 1) {
+        doc.setFillColor(241, 245, 249);
+        doc.rect(margin, y, contentW, 6.2, 'F');
+      }
+
+      doc.setFontSize(7.2);
+      doc.text(`${String(idx + 1).padStart(2, '0')} ${wpName}`, margin + 2, y + 4.3);
+      doc.text(`${Number(latVal).toFixed(4)}°N, ${Number(lonVal).toFixed(4)}°E`, margin + 58, y + 4.3);
+      doc.text(idx === 0 ? `Dep / ${cumNm} NM` : `${legNm} / ${cumNm} NM`, margin + 96, y + 4.3);
+      doc.text(brgStr, margin + 124, y + 4.3);
+      doc.text(etaStr, margin + 144, y + 4.3);
+      doc.text(`${waveVal} / ${windVal}`, margin + 160, y + 4.3);
+
+      y += 6.2;
+    });
+
+    y += 5;
+  };
+
+  routeList.forEach((rt, rIdx) => {
+    const isAlpha = String(rt.route_id || '').includes('ALPHA') || rIdx === 0;
+    const title = isAlpha ? 'ROUTE ALPHA (DIRECT COASTAL CHANNEL)' : 'ROUTE BRAVO (DEEP-WATER & ECO-ZONE BYPASS)';
+    renderWaypointTable(rt, title);
+  });
+
+  // Search and Rescue Footer Box
+  ensureSpace(24);
   doc.setFillColor(254, 242, 242);
   doc.setDrawColor(248, 113, 113);
-  doc.roundedRect(12, y, pageWidth - 24, 24, 2, 2, 'FD');
+  doc.roundedRect(margin, y, contentW, 20, 2, 2, 'FD');
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
+  doc.setFontSize(8.2);
   doc.setTextColor(185, 28, 28);
-  doc.text('SEARCH AND RESCUE (SAR) & GMDSS DISTRESS RELAY CONTACTS', 16, y + 6);
+  doc.text('SEARCH & RESCUE (SAR) AND GMDSS WATCH CONTACTS', margin + 4, y + 6);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.5);
   doc.setTextColor(71, 85, 105);
-  doc.text('Indian Coast Guard MRCC Kochi: Toll-Free 1554 / +91 484 2218440 | VHF Marine Distress: Channel 16 / DSC 70', 16, y + 12);
-  doc.text('Maritime Safety Information: Maintain 24h listening watch on Navtex 518 kHz. Report passage deviations to Port Control.', 16, y + 17);
+  doc.text('Indian Coast Guard Maritime Rescue Coordination (SAR): Toll-Free 1554 | VHF Ch 16 (156.800 MHz) / DSC Ch 70', margin + 4, y + 11.5);
+  doc.text('Maintain continuous listening watch on Navtex 518 kHz and verify local port control signals prior to departure.', margin + 4, y + 16.5);
 
-  // Trigger Instant Direct Download
   const safeOrig = cleanText(origName || 'Departure').replace(/[^a-zA-Z0-9]/g, '_');
   const safeDest = cleanText(destName || 'Destination').replace(/[^a-zA-Z0-9]/g, '_');
   doc.save(`ORCA_Passage_Plan_${safeOrig}_to_${safeDest}.pdf`);
