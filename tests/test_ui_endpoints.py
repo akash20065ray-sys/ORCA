@@ -8,17 +8,16 @@ from backend.main import app
 client = TestClient(app)
 
 def test_endpoints():
-    # 1. Frontend index.html
+    # 1. Frontend index.html (built React SPA)
     res = client.get("/")
     assert res.status_code == 200
-    assert "windy_animator.js" in res.text or "root" in res.text or "assets" in res.text
-    print("[PASS] 1. Frontend root loads with React enterprise SPA or static fallback")
+    assert "root" in res.text or "assets" in res.text
+    print("[PASS] 1. Frontend root loads React SPA cleanly")
 
-    # 2. Static windy_animator.js
-    res = client.get("/static/js/windy_animator.js")
-    assert res.status_code == 200
-    assert "OrcaWindyAnimator" in res.text
-    print("[PASS] 2. /static/js/windy_animator.js loads successfully")
+    # 2. Manifest & Service Worker
+    res_manifest = client.get("/manifest.webmanifest")
+    assert res_manifest.status_code == 200
+    print("[PASS] 2. /manifest.webmanifest loads successfully")
 
     # 3. Route Calculation with Custom Coordinates
     payload = {

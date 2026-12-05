@@ -447,3 +447,75 @@ def test_ui_root_and_pwa_endpoints():
     assert client.get("/manifest.json").status_code == 200
     assert client.get("/sw.js").status_code == 200
     assert client.get("/api/health").status_code == 200
+
+
+@pytest.mark.parametrize("city,lat,lon", [
+    ("Pune", 18.5204, 73.8567),
+    ("Nagpur", 21.1458, 79.0882),
+    ("Bengaluru", 12.9716, 77.5946),
+    ("Delhi", 28.6139, 77.2090),
+    ("Rajkot", 22.3039, 70.8022),
+    ("Kandy_SriLanka", 7.2906, 80.6337),
+])
+def test_pfz_rejects_deep_inland_with_nearest_harbour(city, lat, lon):
+    res = client.get(f"/api/pfz/forecast?lat={lat}&lon={lon}")
+    assert res.status_code == 400, f"Expected 400 for inland {city}, got {res.status_code}"
+    detail = res.json()["detail"]
+    assert detail["error"] == "inland_location"
+    nh = detail["nearest_harbour"]
+    assert nh["id"] and nh["name"] and nh["distance_km"] > 20.0
+
+
+def test_all_58_weather_safety_hubs_and_fishing_harbours_resolve_offshore():
+    import os
+    import re
+    ports_js_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "frontend", "src", "data", "ports.js")
+    text = open(ports_js_path, encoding="utf-8").read()
+    section_ids = {"fish": [], "comm": [], "add": []}
+    mode = None
+    for line in text.splitlines():
+        if "export const FISHING_HARBOURS" in line:
+            mode = "fish"
+        elif "export const COMMERCIAL_PORTS" in line:
+            mode = "comm"
+        elif "const ADDITIONAL_INDIAN_PORTS" in line:
+            mode = "add"
+        elif line.strip() == "];":
+            mode = None
+        elif mode and "id:" in line:
+            m = re.search(r"id:\s*'([^']+)'", line)
+            if m:
+                section_ids[mode].append(m.group(1))
+
+    comm_keep = {"kandla", "mundra", "nhava sheva", "goa", "ennore", "haldia", "kolkata", "port blair", "vizhinjam_port"}
+    weather_safety_hubs = list(dict.fromkeys(
+        section_ids["fish"]
+        + [i for i in section_ids["comm"] if i in comm_keep]
+        + section_ids["add"]
+    ))
+    assert len(weather_safety_hubs) == 58
+    for hid in weather_safety_hubs:
+        assert resolve_location_name(hid) is not None, f"Hub '{hid}' failed backend resolve_location_name"
+
+    with patch("backend.services.pfz_engine.open_meteo_connector.fetch_data", return_value={"current": {"wave_height_m": 1.0, "wind_speed_kts": 9.0, "swell_wave_height_m": 0.7, "wave_period_s": 7.0, "pressure_hpa": 1011.0, "weather_description": "Clear"}, "is_live": False}), \
+         patch("backend.services.pfz_engine.ocean_sst_chl_connector.scan_offshore_candidates") as mock_scan:
+        mock_scan.side_effect = lambda coords: [
+            {
+                "latitude": lat, "longitude": lon, "sst_celsius": 28.5,
+                "sst_gradient_deg_km": 0.03, "sst_gradient_deg_10km": 0.30,
+                "chlorophyll_mg_m3": 1.4, "current_velocity_ms": 0.3,
+                "current_direction_deg": 190.0, "wave_height_m": 1.0,
+                "swell_wave_m": 0.7, "wave_period_s": 7.0,
+                "wind_speed_kts": 9.0, "pressure_hpa": 1011.0,
+                "is_live_sst": True, "is_live_chlorophyll": True, "is_live_weather": True,
+                "chlorophyll_dataset": "noaacwNPPN20S3ASCIDINEOFDaily", "chlorophyll_timestamp": "2026-12-01T00:00:00Z",
+            }
+            for lat, lon in coords
+        ]
+        for hid in section_ids["fish"] + ["konkan_beach"]:
+            p = {"lat": 17.40, "lon": 73.22, "name": "Konkan Beach"} if hid == "konkan_beach" else resolve_location_name(hid)
+            zones = pfz_engine.generate_pfz_advisories(p["lat"], p["lon"], p["name"], craft_filter="artisanal")
+            assert len(zones) >= 1, f"Missing PFZ zones for {hid}"
+            for z in zones:
+                assert not _is_point_on_indian_mainland(z.latitude, z.longitude), f"Land PFZ on India for {hid}"
+                assert not _is_point_on_sri_lanka(z.latitude, z.longitude), f"Land PFZ on SL for {hid}"
